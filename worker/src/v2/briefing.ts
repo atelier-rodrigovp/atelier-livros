@@ -142,6 +142,18 @@ export interface BriefingFundacao {
   idioma: string;
   /** Bloco legível com TODOS os campos presentes da entrevista (vazio se nenhum). */
   detalhes: string;
+  /**
+   * Meta de nota do livro (a régua pela qual ele SERÁ medido no fim). Viajava só
+   * até `tarefaAvaliadorLivro`, quando o livro já estava pronto: a fundação era
+   * construída sem saber por qual régua responderia.
+   */
+  metaNota?: number;
+  /**
+   * Elenco DECLARADO pelo autor. Viajava só como texto solto em `detalhes`, e o
+   * portão da fundação exigia apenas mapa não-vazio — pedir 3 protagonistas e
+   * receber 1 passava limpo. Aqui vira número conferível.
+   */
+  elenco?: { protagonistas?: number; antagonistas?: number; apoio?: number };
 }
 
 /** Renderiza os campos presentes do briefing num bloco legível para o arquiteto. */
@@ -183,13 +195,25 @@ export function briefingParaFundacao(proj: {
   titulo?: string | null;
   total_capitulos?: number | null;
   idioma_origem?: string | null;
+  meta_nota?: number | null;
   briefing?: BriefingAutor | null;
 }): BriefingFundacao {
+  const pp = proj.briefing?.personagens;
+  const positivo = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.trunc(v) : undefined;
+  const elenco = {
+    protagonistas: positivo(pp?.protagonistas),
+    antagonistas: positivo(pp?.antagonistas),
+    apoio: positivo(pp?.apoio),
+  };
+  const temElenco = elenco.protagonistas != null || elenco.antagonistas != null || elenco.apoio != null;
   return {
     titulo: proj.titulo?.trim() || "Sem título",
     premissa: str(proj.briefing?.ideia_central),
     totalCapitulos: proj.total_capitulos ?? 0,
     idioma: resolverIdioma(proj),
     detalhes: renderizarDetalhesBriefing(proj.briefing),
+    ...(typeof proj.meta_nota === "number" && Number.isFinite(proj.meta_nota) ? { metaNota: proj.meta_nota } : {}),
+    ...(temElenco ? { elenco } : {}),
   };
 }

@@ -281,7 +281,8 @@ async function carregarCheckpointMacro(
       macro,
       deps.contrato.contrato,
       briefing.totalCapitulos,
-      Object.keys(macro.docs_exigidos ?? {})
+      Object.keys(macro.docs_exigidos ?? {}),
+      briefing.elenco
     );
     if (av.bloqueios.length) return null;
     return {
@@ -413,7 +414,8 @@ export async function gerarFundacaoV2(
       r.valor,
       deps.contrato.contrato,
       briefing.totalCapitulos,
-      Object.keys(r.valor.docs_exigidos ?? {})
+      Object.keys(r.valor.docs_exigidos ?? {}),
+      briefing.elenco
     );
     arquivosTentativas.push(await registrarTentativaFundacao({
       deps,
@@ -484,7 +486,8 @@ export async function gerarFundacaoV2(
       completa,
       deps.contrato.contrato,
       briefing.totalCapitulos,
-      Object.keys(completa.docs_exigidos ?? {})
+      Object.keys(completa.docs_exigidos ?? {}),
+      briefing.elenco
     );
     av.bloqueios.push(...gateMacroMicroCoerentes(completa));
     arquivosTentativas.push(await registrarTentativaFundacao({

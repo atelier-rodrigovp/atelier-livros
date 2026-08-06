@@ -72,6 +72,8 @@ interface ProjetoFundacaoRow {
   skill_escrita: string | null;
   total_capitulos: number | null;
   idioma_origem: string | null;
+  /** N2: a meta de nota tem de chegar ao arquiteto — a fundação é construída contra ela. */
+  meta_nota: number | null;
   briefing: BriefingAutor;
   briefing_aprovado: BriefingAprovado | null;
 }
@@ -141,6 +143,7 @@ export function lerProjetoFundacao(valor: unknown): ProjetoFundacaoRow {
     skill_escrita: typeof o.skill_escrita === "string" ? o.skill_escrita : null,
     total_capitulos: typeof o.total_capitulos === "number" ? o.total_capitulos : null,
     idioma_origem: typeof o.idioma_origem === "string" ? o.idioma_origem : null,
+    meta_nota: typeof o.meta_nota === "number" ? o.meta_nota : null,
     briefing,
     briefing_aprovado: aprovacao,
   };
@@ -1300,7 +1303,7 @@ export async function executarFundacaoV2Job(job: Job): Promise<void> {
   const projectId = job.project_id!;
   const { data, error } = await sb
     .from("projects")
-    .select("id,titulo,skill_escrita,total_capitulos,idioma_origem,briefing,briefing_aprovado")
+    .select("id,titulo,skill_escrita,total_capitulos,meta_nota,idioma_origem,briefing,briefing_aprovado")
     .eq("owner", OWNER)
     .eq("id", projectId)
     .single();
@@ -1441,7 +1444,7 @@ export async function executarRefinarFundacaoV2(job: Job): Promise<void> {
 
   const { data, error } = await sb
     .from("projects")
-    .select("id,titulo,skill_escrita,total_capitulos,idioma_origem,briefing,briefing_aprovado")
+    .select("id,titulo,skill_escrita,total_capitulos,meta_nota,idioma_origem,briefing,briefing_aprovado")
     .eq("owner", OWNER)
     .eq("id", projectId)
     .single();

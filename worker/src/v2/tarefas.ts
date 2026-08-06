@@ -3,6 +3,9 @@
 // pacote compilado (contrato → instruções; perfil/ficha/fatos → seções).
 
 import { nomeIdioma, type BriefingFundacao } from "./briefing.js";
+// Fonte ÚNICA do floor da rubrica: repetir o número aqui seria um segundo teto
+// livre para divergir do que o código realmente aplica (meta9.atingiuMeta).
+import { FLOOR_MINIMO_APROVACAO } from "./meta9.js";
 import type { SceneSpec, SkillContract } from "./tipos.js";
 
 /**
@@ -179,12 +182,54 @@ export function tarefaSinteseArco(totalBlocos: number): string {
 }
 
 /** Arquiteto de enredo: fundação (bíblia + mapa de personagens + perfil + estrutura), sem semear ornamento. */
+/**
+ * A META DE NOTA, declarada na fundação. O livro será medido pela rubrica de dez
+ * dimensões (`tarefaAvaliadorLivro`) — mas isso só acontecia com o livro pronto,
+ * e a fundação nascia cega para a régua. O bloco diz o que a meta EXIGE DO PLANO,
+ * nunca como escrever: a fundação descreve, não demonstra.
+ */
+function blocoMetaDaFundacao(briefing: BriefingFundacao): string {
+  if (typeof briefing.metaNota !== "number") return "";
+  return [
+    ``,
+    `## META DE NOTA DO LIVRO: ${briefing.metaNota}`,
+    `Terminado, este livro será avaliado numa rubrica de dez dimensões, e NENHUMA dimensão principal pode ficar abaixo de ${FLOOR_MINIMO_APROVACAO} — a média não salva sozinha. Isso é decidido AQUI, no plano, não na prosa. O que a meta exige desta fundação:`,
+    `- AMBIÇÃO DA PREMISSA: a premissa tem de sustentar ${briefing.totalCapitulos} capítulos com uma pergunta que o leitor não consiga responder no capítulo 1. Se o plano couber numa sinopse de trás de livro sem sobrar nada, ele não chega à meta.`,
+    `- DENSIDADE DE CONFLITO: cada capítulo da estrutura precisa de um obstáculo com custo — algo que o personagem perde ou arrisca. Capítulo cujo resumo estrutural não tem custo é capítulo morto e derruba a dimensão de ritmo.`,
+    `- APOSTA DE FINAL: o final planejado (na bíblia e no arco) tem de PAGAR a promessa central de um jeito que o leitor não previa no primeiro terço e que, olhando para trás, era inevitável. Final que só encerra a trama pontua baixo.`,
+    `Nada disso autoriza prosa: continue entregando fatos, decisões e grade. A fundação descreve; quem demonstra é o escritor.`,
+  ].join("\n");
+}
+
+/** O elenco declarado pelo autor, como CONTAGEM — o portão confere número a número. */
+function blocoElencoDeclarado(briefing: BriefingFundacao): string {
+  const e = briefing.elenco;
+  if (!e) return "";
+  const itens = [
+    e.protagonistas != null ? `${e.protagonistas} protagonista(s)` : "",
+    e.antagonistas != null ? `${e.antagonistas} antagonista(s)` : "",
+    e.apoio != null ? `${e.apoio} personagem(ns) de apoio` : "",
+  ].filter(Boolean);
+  if (!itens.length) return "";
+  return [
+    ``,
+    `## ELENCO DECLARADO PELO AUTOR (contagem conferida por código)`,
+    `O "mapa_personagens" tem de conter EXATAMENTE ${itens.join(", ")}.`,
+    `O campo "papel" de cada item é o que o código conta: use a palavra "protagonista" nos protagonistas, "antagonista" nos antagonistas, e qualquer outra descrição de função nos de apoio. Entregar número diferente do declarado REPROVA a fundação inteira, com os dois números na mensagem.`,
+  ].join("\n");
+}
+
 export function tarefaArquitetoEnredo(briefing: BriefingFundacao, contrato: SkillContract): string {
   const docsExigidos = contrato.estruturas_exigidas?.docs ?? [];
   return [
     `Monte a fundação do livro "${briefing.titulo}" (${briefing.totalCapitulos} capítulos, escrito em ${nomeIdioma(briefing.idioma)}) para a skill do pacote.`,
     `Premissa do autor: ${briefing.premissa}`,
     briefing.detalhes ? `BRIEFING COMPLETO DO AUTOR (decisões vinculantes — a fundação as respeita, nunca as substitui):\n${briefing.detalhes}` : "",
+    // N2: a meta e o elenco viajavam só como texto (ou nem isso). A fundação era
+    // construída sem saber a régua pela qual seria medida, e o elenco declarado
+    // não era conferível. Aqui os dois entram como exigência explícita.
+    blocoMetaDaFundacao(briefing),
+    blocoElencoDeclarado(briefing),
     `Responda APENAS JSON: { "perfil_voz": string, "biblia": string, "mapa_personagens": [{"nome": string, "papel": string, "ferida": string, "segredo": string, "desejo": string, "voz": string, "arco": string}], "estrutura": [{"capitulo": number, "fio": string, "fios_avancados": [string], "resumo_estrutural": string}], "fios": [string], "promessa_editorial": string, "arco": {"atos": [...], "promessas": [...], "fios": [...], "arcos": [...]}${docsExigidos.length ? `, "docs_exigidos": {${docsExigidos.map((d) => `"${d}": string`).join(", ")}}` : ""} }.`,
     `- "perfil_voz": descrição de voz em markdown curto (≤300 palavras) coerente com o contrato (${contrato.familia_editorial}; ${contrato.acao_interioridade.relacao}). PROIBIDO incluir parágrafos-modelo, aforismos ou frases de exemplo — a fundação não semeia ornamento (o perfil descreve, não demonstra).`,
     `- "biblia": bíblia da obra em markdown (≤1200 palavras): mundo/ambientação, cânone factual, linha do tempo, final planejado e proibições do autor. Fatos secos e decisões — sem prosa de cena, sem diálogo, sem parágrafo-modelo.`,

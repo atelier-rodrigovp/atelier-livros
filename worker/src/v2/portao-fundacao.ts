@@ -191,7 +191,8 @@ export function avaliarFundacaoV2(
   f: FundacaoV2,
   contrato: SkillContract,
   total: number,
-  docsPresentes: string[] = []
+  docsPresentes: string[] = [],
+  elencoDeclarado?: { protagonistas?: number; antagonistas?: number; apoio?: number }
 ): AvaliacaoFundacaoV2 {
   const bloqueios: BloqueioFundacao[] = [];
   const avisos: string[] = [];
@@ -269,6 +270,38 @@ export function avaliarFundacaoV2(
       mensagem: `${f.fios.length} fio(s) declarado(s); o contrato "${contrato.id}" admite entre ${rot.fios_min} e ${rot.fios_max}`,
       severidade: "high",
     });
+  }
+
+  // --- 5b. ELENCO DECLARADO PELO AUTOR, conferido por CONTAGEM (N2) ---------
+  // Antes, o portão exigia só mapa não-vazio e algum antagonista: pedir 3
+  // protagonistas e receber 1 passava limpo. Divergência bloqueia com os DOIS
+  // números na mensagem — é o autor que decide o tamanho do elenco.
+  // Protagonista e antagonista são contagem EXATA (decisão estrutural do autor);
+  // apoio é PISO (o mapa legitimamente carrega figurantes que ninguém contou).
+  if (elencoDeclarado) {
+    const papel = (p: { papel: string }) => p.papel ?? "";
+    const contado = {
+      protagonistas: f.mapa_personagens.filter((p) => /protagonista/i.test(papel(p))).length,
+      antagonistas: f.mapa_personagens.filter((p) => /antagonista/i.test(papel(p))).length,
+      apoio: f.mapa_personagens.filter((p) => !/protagonista|antagonista/i.test(papel(p))).length,
+    };
+    const divergencias: string[] = [];
+    for (const chave of ["protagonistas", "antagonistas"] as const) {
+      const pedido = elencoDeclarado[chave];
+      if (pedido != null && contado[chave] !== pedido) {
+        divergencias.push(`${chave}: o autor pediu ${pedido}, a fundação entregou ${contado[chave]}`);
+      }
+    }
+    if (elencoDeclarado.apoio != null && contado.apoio < elencoDeclarado.apoio) {
+      divergencias.push(`apoio: o autor pediu ${elencoDeclarado.apoio}, a fundação entregou ${contado.apoio}`);
+    }
+    if (divergencias.length) {
+      bloqueios.push({
+        codigo: "ELENCO_DIVERGE_DO_BRIEFING",
+        mensagem: `mapa de personagens não bate com o elenco declarado no briefing — ${divergencias.join("; ")}`,
+        severidade: "critical",
+      });
+    }
   }
 
   // --- 6. Coerência de personagens: quem está no mapa existe na bíblia ------
@@ -426,9 +459,10 @@ export function avaliarMacroFundacao(
   macro: Omit<FundacaoV2, "estrutura">,
   contrato: SkillContract,
   total: number,
-  docsPresentes: string[] = []
+  docsPresentes: string[] = [],
+  elencoDeclarado?: { protagonistas?: number; antagonistas?: number; apoio?: number }
 ): AvaliacaoFundacaoV2 {
-  const av = avaliarFundacaoV2({ ...macro, estrutura: [] }, contrato, total, docsPresentes);
+  const av = avaliarFundacaoV2({ ...macro, estrutura: [] }, contrato, total, docsPresentes, elencoDeclarado);
   return {
     ...av,
     bloqueios: av.bloqueios.filter((b) => !CODIGOS_DA_MICRO.has(b.codigo)),

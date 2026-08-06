@@ -579,3 +579,55 @@ describe("macro × micro por campo estruturado", () => {
     expect(mensagens(f)).toContain('estrutura usa o fio "romance"');
   });
 });
+
+// ---------------------------------------------------------------------------
+// N2 — o elenco declarado pelo autor é CONTAGEM, não texto solto.
+// Antes, o portão exigia só mapa não-vazio: pedir 3 protagonistas e receber 1
+// passava limpo.
+// ---------------------------------------------------------------------------
+describe("N2 — elenco declarado no briefing conferido por contagem", () => {
+  const bloqueioElenco = (av: { bloqueios: { codigo: string; mensagem: string }[] }) =>
+    av.bloqueios.find((b) => b.codigo === "ELENCO_DIVERGE_DO_BRIEFING");
+
+  it("ACEITE: pedir 3 protagonistas e receber 1 REPROVA, citando 3 e 1", () => {
+    const av = avaliarFundacaoV2(fundacao(), contrato, 12, ["dossie-factual.md"], { protagonistas: 3 });
+    const b = bloqueioElenco(av)!;
+    expect(b).toBeDefined();
+    expect(b.severidade).toBe("critical");
+    expect(b.mensagem).toContain("o autor pediu 3");
+    expect(b.mensagem).toContain("entregou 1");
+    expect(gateFundacao(av).passou).toBe(false);
+  });
+
+  it("elenco batendo com o declarado NÃO bloqueia", () => {
+    const av = avaliarFundacaoV2(fundacao(), contrato, 12, ["dossie-factual.md"], {
+      protagonistas: 1,
+      antagonistas: 1,
+    });
+    expect(bloqueioElenco(av)).toBeUndefined();
+    expect(av.bloqueios).toEqual([]);
+  });
+
+  it("sem elenco declarado, o portão segue como antes (nenhum bloqueio novo)", () => {
+    expect(bloqueioElenco(avaliarFundacaoV2(fundacao(), contrato, 12, ["dossie-factual.md"]))).toBeUndefined();
+  });
+
+  it("apoio é PISO: entregar mais que o declarado passa, menos bloqueia", () => {
+    const comApoio = fundacao({
+      mapa_personagens: [
+        ...fundacao().mapa_personagens,
+        { nome: "Tomás", papel: "apoio", ferida: "f", segredo: "s", desejo: "d", voz: "v", arco: "a" },
+        { nome: "Rita", papel: "apoio", ferida: "f", segredo: "s", desejo: "d", voz: "v", arco: "a" },
+      ],
+    });
+    expect(bloqueioElenco(avaliarFundacaoV2(comApoio, contrato, 12, ["dossie-factual.md"], { apoio: 1 }))).toBeUndefined();
+    const faltando = bloqueioElenco(avaliarFundacaoV2(comApoio, contrato, 12, ["dossie-factual.md"], { apoio: 5 }))!;
+    expect(faltando.mensagem).toContain("apoio: o autor pediu 5, a fundação entregou 2");
+  });
+
+  it("a macro herda a conferência (o mapa nasce na passada 1)", () => {
+    const { estrutura: _e, ...macro } = fundacao();
+    const av = avaliarMacroFundacao(macro, contrato, 12, ["dossie-factual.md"], { antagonistas: 2 });
+    expect(bloqueioElenco(av)!.mensagem).toContain("antagonistas: o autor pediu 2, a fundação entregou 1");
+  });
+});

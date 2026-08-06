@@ -154,3 +154,51 @@ describe("idioma (DoD: precedência e fim do hardcode)", () => {
     expect(canario).toContain("português brasileiro");
   });
 });
+
+// ---------------------------------------------------------------------------
+// N2 — a meta de nota e o elenco viajam do briefing até o arquiteto.
+// ---------------------------------------------------------------------------
+describe("N2 — meta de nota e elenco chegam à fundação", () => {
+  it("briefingParaFundacao carrega metaNota e elenco declarados", () => {
+    const b = briefingParaFundacao({
+      titulo: "O Cofre",
+      total_capitulos: 12,
+      idioma_origem: null,
+      meta_nota: 9.2,
+      briefing: { ...briefingCompleto, personagens: { protagonistas: 3, antagonistas: 2, apoio: 4 } },
+    });
+    expect(b.metaNota).toBe(9.2);
+    expect(b.elenco).toEqual({ protagonistas: 3, antagonistas: 2, apoio: 4 });
+  });
+
+  it("sem meta e sem elenco no projeto, os campos ficam ausentes (nada inventado)", () => {
+    const b = briefingParaFundacao({ titulo: "X", total_capitulos: 12, idioma_origem: null, briefing: {} });
+    expect(b.metaNota).toBeUndefined();
+    expect(b.elenco).toBeUndefined();
+  });
+
+  it("a tarefa do arquiteto DECLARA a meta e a contagem do elenco", async () => {
+    const { tarefaArquitetoEnredo } = await import("./tarefas.js");
+    const { carregarContrato } = await import("./contrato.js");
+    const contrato = carregarContrato("hoover-mcfadden").contrato;
+    const t = tarefaArquitetoEnredo(
+      {
+        titulo: "O Cofre",
+        premissa: "p",
+        totalCapitulos: 12,
+        idioma: "pt-BR",
+        detalhes: "",
+        metaNota: 9,
+        elenco: { protagonistas: 3, antagonistas: 2, apoio: 4 },
+      },
+      contrato
+    );
+    expect(t).toContain("META DE NOTA DO LIVRO: 9");
+    expect(t).toContain("AMBIÇÃO DA PREMISSA");
+    expect(t).toContain("DENSIDADE DE CONFLITO");
+    expect(t).toContain("APOSTA DE FINAL");
+    expect(t).toContain("3 protagonista(s), 2 antagonista(s), 4 personagem(ns) de apoio");
+    // a fundação descreve, não demonstra: a meta não pode virar instrução de prosa
+    expect(t).toContain("A fundação descreve; quem demonstra é o escritor.");
+  });
+});
