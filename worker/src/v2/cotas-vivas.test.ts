@@ -41,17 +41,24 @@ describe("cotas preenchidas nos contratos", () => {
     expect(c.politica_dialogo.piso_percentual).toBe(5);
   });
 
-  it("hoover: AUSÊNCIA justificada, não cota morta — e agora INFORMADA pela medição", () => {
+  it("hoover: metáfora COM cota medida (N3); diálogo sem piso, agora com a CAUSA medida", () => {
     const c = carregarContrato("hoover-mcfadden").contrato;
+    // 2026-08-06 (N3): a cota sai da ausência. Teto humano dos DOIS autores de
+    // referência desta skill sob a extração que preserva parágrafo: Hoover 13,
+    // McFadden 8 → 13. O próprio contrato já a havia pré-autorizada em 2026-08-05.
+    expect(c.politica_metafora.cota_por_capitulo).toBe(13);
+    expect(JSON.stringify(c.politica_metafora)).toMatch(/Hoover 13, McFadden 8/);
+    // Efeito é SINAL: não existe gate determinístico de metáfora.
+    expect(JSON.stringify(c.politica_metafora)).toMatch(/SINAL/);
+
+    // O piso de diálogo continua ausente — mas não mais por medição impossível.
+    // A extração nova mede diálogo (mediana humana 28,1%) e o resultado não
+    // sustenta piso: o detector é cego ao diálogo em forma de mensagem, que é
+    // ~1/6 do diálogo dos dois autores de referência.
     expect(c.politica_dialogo.piso_percentual).toBeUndefined();
-    expect(c.politica_metafora.cota_por_capitulo).toBeUndefined();
-    // A justificativa fica no próprio contrato (lição CR4).
     expect(JSON.stringify(c.politica_dialogo)).toContain("CR4");
-    // 2026-08-05: a ausência deixou de ser cega. O contrato carrega o teto humano
-    // medido (12) e o retrato do acervo, para que manter a ausência seja decisão
-    // com número na mão — e registra que o piso de diálogo NÃO foi medível.
-    expect(JSON.stringify(c.politica_metafora)).toMatch(/teto 12/);
-    expect(JSON.stringify(c.politica_dialogo)).toMatch(/não preserva quebra de parágrafo/);
+    expect(JSON.stringify(c.politica_dialogo)).toMatch(/SEM PISO MENSURAVEL/);
+    expect(JSON.stringify(c.politica_dialogo)).toMatch(/Hoover 1\.424 \/ 283/);
   });
 
   it("romantasy: piso de diálogo existe; metáfora sem cota por decisão declarada", () => {
@@ -60,6 +67,11 @@ describe("cotas preenchidas nos contratos", () => {
     expect(c.politica_metafora.cota_por_capitulo).toBeUndefined();
     // A ressalva de proveniência: não há romantasy no corpus humano.
     expect(JSON.stringify(c.politica_metafora)).toMatch(/não há romantasy no corpus/);
+    // N3 (2026-08-06): remedido com a extração nova e NÃO adotado — teto de outro
+    // gênero não é medição deste gênero. É a diferença para o hoover, que tem os
+    // dois autores de referência no corpus e por isso ganhou cota.
+    expect(JSON.stringify(c.politica_metafora)).toMatch(/SEM TETO MENSURAVEL PARA ESTA SKILL/);
+    expect(JSON.stringify(c.politica_metafora)).toMatch(/Brown 12, Hoover 13, McFadden 8/);
   });
 
   it("o número do piso de densidade tem UMA fonte: faixa_palavras", () => {
@@ -198,5 +210,53 @@ describe("detector da muleta genérica (pronto; emissão retida)", () => {
       const s = medirSinais("Uma coisa. Algo mais.", carregarContrato(id).contrato);
       expect(s.find((x) => x.sinal === "muleta_coisa")).toBeUndefined();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// N3 — ACEITE: `medirSinais` emite metafora_elaborada e dialogo_pct, e a cota
+// vem do contrato quando ele a declara. Antes, hoover e romantasy tinham
+// `cota_por_capitulo: null` — o sinal saía sem cota e nada media.
+// ---------------------------------------------------------------------------
+describe("N3 — metáfora e diálogo medidos por skill", () => {
+  // 14 gatilhos de metáfora elaborada, acima da cota humana de 13.
+  const cheioDeMetafora = Array.from({ length: 14 }, (_, i) =>
+    `Ela olhou para a porta ${i} como se o corredor pudesse responder alguma coisa naquela hora da tarde.`
+  ).join("\n\n");
+
+  it("hoover: metafora_elaborada sai COM cota e marca fora da cota acima de 13", () => {
+    const c = carregarContrato("hoover-mcfadden").contrato;
+    const s = medirSinais(cheioDeMetafora, c).find((x) => x.sinal === "metafora_elaborada")!;
+    expect(s.cota).toEqual({ max: 13 });
+    expect(Number(s.valor)).toBe(14);
+    expect(s.fora_da_cota).toBe(true);
+  });
+
+  it("hoover: 13 metáforas (NO teto humano) passam — a cota não reprova prosa dentro do humano", () => {
+    const c = carregarContrato("hoover-mcfadden").contrato;
+    const noTeto = cheioDeMetafora.split("\n\n").slice(0, 13).join("\n\n");
+    const s = medirSinais(noTeto, c).find((x) => x.sinal === "metafora_elaborada")!;
+    expect(Number(s.valor)).toBe(13);
+    expect(s.fora_da_cota).toBe(false);
+  });
+
+  it("hoover: dialogo_pct é emitido SEM cota (sem piso mensurável) — nunca fora da cota", () => {
+    const c = carregarContrato("hoover-mcfadden").contrato;
+    const semDialogo = "Ela ficou parada no corredor e contou os passos até a porta.";
+    const s = medirSinais(semDialogo, c).find((x) => x.sinal === "dialogo_pct")!;
+    expect(s.cota).toBeUndefined();
+    expect(s.fora_da_cota).toBe(false);
+  });
+
+  it("romantasy: metáfora segue SEM cota (não há romantasy no corpus) e o piso de diálogo vale", () => {
+    const c = carregarContrato("romantasy").contrato;
+    const sinais = medirSinais(cheioDeMetafora, c);
+    expect(sinais.find((x) => x.sinal === "metafora_elaborada")!.cota).toBeUndefined();
+    expect(sinais.find((x) => x.sinal === "dialogo_pct")!.cota).toEqual({ min: 10 });
+  });
+
+  it("CR4 intacta: a cota de metáfora do hoover é DELE, não a do dan-brown", () => {
+    expect(carregarContrato("hoover-mcfadden").contrato.politica_metafora.cota_por_capitulo).toBe(13);
+    expect(carregarContrato("dan-brown").contrato.politica_metafora.cota_por_capitulo).toBe(12);
   });
 });

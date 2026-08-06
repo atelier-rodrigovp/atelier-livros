@@ -169,7 +169,15 @@ describe("IDENTIDADE PRESERVADA (anti-CR4) — as skills NÃO são normalizadas 
         (r) => r.tipo === "cota" && /interioridade/i.test(r.texto) && !/não confunda/i.test(r.texto)
       )
     ).toBe(false);
-    expect(hoover.politica_metafora.cota_por_capitulo).toBeUndefined();
+    // N3 (2026-08-06): metáfora GANHOU cota — mas medida no teto humano dos dois
+    // autores de referência DESTA skill (Hoover 13, McFadden 8), não normalizada
+    // pelo dan-brown. CR4 intacta: o número é da skill, e o efeito é sinal.
+    expect(hoover.politica_metafora.cota_por_capitulo).toBe(13);
+    expect(hoover.politica_metafora.cota_por_capitulo).not.toBe(
+      carregarContrato("dan-brown").contrato.politica_metafora.cota_por_capitulo
+    );
+    // e o que a lição CR4 protege continua ausente: sem piso de diálogo.
+    expect(hoover.politica_dialogo.piso_percentual).toBeUndefined();
     // a proteção é explícita como alvo positivo
     const protecao = hoover.regras.find((r) => r.id === "interioridade-e-feature");
     expect(protecao?.tipo).toBe("alvo_positivo");
