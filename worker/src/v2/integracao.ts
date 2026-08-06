@@ -623,7 +623,7 @@ export function pararPorLoteDeNovos(opts: {
  * capítulo à versão aprovada anterior (arquivo e estado), como na meta-nota.
  * Devolve a taxa medida para o progresso — é ela que a análise N5 lê.
  */
-async function sinalDeLivroEmCurso(entrada: {
+export async function sinalDeLivroEmCurso(entrada: {
   deps: DepsPipeline;
   gravador: Gravador;
   persistencia: PersistenciaV2;
@@ -691,7 +691,7 @@ async function sinalDeLivroEmCurso(entrada: {
 }
 
 /** Linha legível da taxa de livro para o progresso (a análise do canário lê daqui). */
-function resumoTaxaLivro(taxas: TaxaMoldeLivro[]): Record<string, unknown> {
+export function resumoTaxaLivro(taxas: TaxaMoldeLivro[]): Record<string, unknown> {
   return {
     palavras: taxas[0]?.palavras ?? 0,
     moldes: taxas.map((t) => ({
