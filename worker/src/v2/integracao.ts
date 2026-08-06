@@ -44,9 +44,16 @@ import {
   type PlanoEstrutural,
 } from "./estrutural.js";
 import { fundirFichas, PersistenciaEstadoIsolado } from "./estrutural-staging.js";
-import { executarMeta9 } from "./meta9.js";
+import { executarMeta9, vizinhancaDoCapitulo } from "./meta9.js";
 import { resolverTotalCapitulos } from "./total-capitulos.js";
-import { medirSinais, medirSinaisLivro, resumoSinais } from "./sinais.js";
+import {
+  medirSinais,
+  medirSinaisLivro,
+  medirTaxaLivroEmCurso,
+  planejarReescritaDeTaxa,
+  resumoSinais,
+  type TaxaMoldeLivro,
+} from "./sinais.js";
 import { exigirReleaseAtual, lerAutorizacaoProjeto, type OperacaoV2 } from "./release.js";
 import { conferirParecer, exigirDisposicaoCompleta, validarParecer } from "./revisor.js";
 import {
@@ -601,6 +608,99 @@ export function pararPorLoteDeNovos(opts: {
   };
 }
 
+/**
+ * SINAL DE LIVRO EM CURSO + AÇÃO DE LIVRO (N1 item 3).
+ *
+ * Roda a cada capítulo aprovado. Mede a taxa de molde por 10 mil palavras sobre
+ * os capítulos JÁ APROVADOS no disco e, quando ela estoura o teto humano,
+ * dispara a reescrita de conjunto sobre os capítulos que MAIS contribuem — pela
+ * via que já existe e já recebe a vizinhança (`vizinhancaDoCapitulo`).
+ *
+ * Nunca bloqueia: taxa é classe 2. Reescrita que não termine aprovada devolve o
+ * capítulo à versão aprovada anterior (arquivo e estado), como na meta-nota.
+ * Devolve a taxa medida para o progresso — é ela que a análise N5 lê.
+ */
+async function sinalDeLivroEmCurso(entrada: {
+  deps: DepsPipeline;
+  gravador: Gravador;
+  persistencia: PersistenciaV2;
+  projectId: string;
+  ateCapitulo: number;
+  jaTentados: Set<string>;
+  reportar: (p: Record<string, unknown>) => Promise<void>;
+}): Promise<{ taxas: TaxaMoldeLivro[]; reescritos: number[]; falhas: string[] }> {
+  const { deps, gravador, persistencia, projectId, ateCapitulo, jaTentados, reportar } = entrada;
+  const capitulos: { numero: number; texto: string }[] = [];
+  for (let n = 1; n <= ateCapitulo; n++) {
+    try {
+      capitulos.push({
+        numero: n,
+        texto: await fs.readFile(path.join(deps.dirManuscrito, `capitulo-${String(n).padStart(2, "0")}.md`), "utf8"),
+      });
+    } catch {
+      /* capítulo ausente no disco fica fora da medição (a taxa é do que existe) */
+    }
+  }
+  const taxas = medirTaxaLivroEmCurso(capitulos);
+  const reescritos: number[] = [];
+  const falhas: string[] = [];
+  const alvos = planejarReescritaDeTaxa(taxas, { jaTentados });
+  for (const alvo of alvos) {
+    for (const molde of alvo.moldes) jaTentados.add(`${alvo.capitulo}|${molde}`);
+    const caminho = path.join(deps.dirManuscrito, `capitulo-${String(alvo.capitulo).padStart(2, "0")}.md`);
+    const textoBase = capitulos.find((c) => c.numero === alvo.capitulo)?.texto;
+    const ficha = await persistencia.lerFichaMaisRecente(projectId, alvo.capitulo);
+    if (!textoBase || !ficha) {
+      falhas.push(`capítulo ${alvo.capitulo}: sem texto ou sem ficha para reescrita de taxa`);
+      continue;
+    }
+    const snapshot = (await gravador.carregarEstado()).doc.capitulos[String(alvo.capitulo)];
+    if (!snapshot || (snapshot.status !== "aprovado" && snapshot.status !== "aprovado_com_excecao")) {
+      falhas.push(`capítulo ${alvo.capitulo}: sem aprovação canônica para reverter em caso de falha`);
+      continue;
+    }
+    const snapshotEstado = structuredClone(snapshot);
+    await reportar({ etapa: `taxa de livro fora do teto — reescrita de conjunto no capítulo ${alvo.capitulo}` });
+    const vizinhanca = vizinhancaDoCapitulo(deps.dirManuscrito, alvo.capitulo);
+    try {
+      const r = await escreverCapitulo(deps, alvo.capitulo, {
+        fichaExistente: ficha,
+        textoBase,
+        reescritaDirigida: { correcoes: alvo.correcoes },
+        anteriores: vizinhanca.anteriores,
+        trechosAnteriores: vizinhanca.trechosAnteriores,
+      });
+      if (r.status === "aprovado" || r.status === "aprovado_com_excecao") {
+        reescritos.push(alvo.capitulo);
+        continue;
+      }
+      falhas.push(`capítulo ${alvo.capitulo}: reescrita de taxa terminou "${r.status}"; versão aprovada restaurada`);
+    } catch (erro) {
+      falhas.push(`capítulo ${alvo.capitulo}: reescrita de taxa falhou (${erro instanceof Error ? erro.message : String(erro)}); versão aprovada restaurada`);
+    }
+    await fs.writeFile(caminho, textoBase, "utf8");
+    await gravador.restaurarCapituloAprovado(alvo.capitulo, caminho, snapshotEstado, {
+      status: "erro",
+      motivo: "reescrita de taxa de livro não terminou aprovada",
+    });
+  }
+  return { taxas, reescritos, falhas };
+}
+
+/** Linha legível da taxa de livro para o progresso (a análise do canário lê daqui). */
+function resumoTaxaLivro(taxas: TaxaMoldeLivro[]): Record<string, unknown> {
+  return {
+    palavras: taxas[0]?.palavras ?? 0,
+    moldes: taxas.map((t) => ({
+      molde: t.molde,
+      n: t.n,
+      por_10k: t.taxa_por_10k,
+      teto_10k: t.teto_por_10k,
+      acima: t.acima,
+    })),
+  };
+}
+
 export async function executarEscritaV2(job: Job): Promise<ResultadoRoteado | void> {
   const { proj, contrato, release, dirProjeto, persistencia, migracaoPendente, gravador, estado, deps, docsFactuais, editionId } =
     await prepararProjetoV2(job);
@@ -686,6 +786,9 @@ export async function executarEscritaV2(job: Job): Promise<ResultadoRoteado | vo
   const lote = capsPorExecucao();
   let novosCaps = 0;
   const legadosPulados: number[] = [];
+  // Trava anti-laço da ação de taxa: um par (capítulo, molde) é tentado uma vez
+  // por execução. A taxa é sinal, não gate — insistir só queimaria tokens.
+  const taxaJaTentada = new Set<string>();
 
   for (let n = 1; n <= total; n++) {
     const atual = estado.doc.capitulos[String(n)];
@@ -771,6 +874,29 @@ export async function executarEscritaV2(job: Job): Promise<ResultadoRoteado | vo
       checkpoint: { capitulo: n, total, em: new Date().toISOString() },
       cap_concluido: n,
     });
+
+    // SINAL DE LIVRO EM CURSO (N1): o hábito é medido a cada capítulo aprovado e
+    // a ação, quando a taxa estoura, é de LIVRO — reescrita do capítulo que TEM
+    // o excesso. Nunca bloqueia; a taxa fica no progresso para a análise ler.
+    const sinalLivro = await sinalDeLivroEmCurso({
+      deps, gravador, persistencia, projectId,
+      ateCapitulo: n,
+      jaTentados: taxaJaTentada,
+      reportar: (p) => atualizarProgresso(job.id, p),
+    });
+    await atualizarProgresso(job.id, {
+      taxa_livro: { ate_capitulo: n, ...resumoTaxaLivro(sinalLivro.taxas) },
+      ...(sinalLivro.reescritos.length ? { taxa_livro_reescritos: sinalLivro.reescritos } : {}),
+      ...(sinalLivro.falhas.length ? { taxa_livro_falhas: sinalLivro.falhas } : {}),
+    });
+    if (sinalLivro.reescritos.length) {
+      await sincronizarCapitulosAprovados({
+        projectId,
+        editionId,
+        dirManuscrito: deps.dirManuscrito,
+        estado: await gravador.carregarEstado(),
+      });
+    }
 
     // Encadeamento: lote cheio e livro incompleto → para no checkpoint e devolve
     // o job à fila. Nunca "concluído": o trabalho continua na próxima execução.

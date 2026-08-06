@@ -38,6 +38,10 @@ export interface SinalMedido {
   sem_excecao?: boolean;
   /** Piso dispensado por isenção do contrato (com a justificativa declarada). */
   isencao_aplicada?: string;
+  /** Taxa medida por 10.000 palavras (só nos sinais de escala de livro). */
+  taxa_por_10k?: number;
+  /** Teto humano da taxa (`Molde.orc10k` / `Muleta.orc10k`), a régua da taxa. */
+  teto_por_10k?: number;
 }
 
 /**
@@ -312,6 +316,8 @@ export function medirSinais(
  */
 export function medirSinaisLivro(capitulos: { numero: number; texto: string }[]): SinalMedido[] {
   const manuscrito = capitulos.map((c) => c.texto).join("\n\n");
+  const palavras = countWords(manuscrito);
+  const taxa = (n: number) => (palavras ? Math.round((n / palavras) * 10_000 * 10) / 10 : 0);
   const out: SinalMedido[] = [];
   const man = contarManeirismos(manuscrito, undefined, { maxExemplos: 20 });
   for (const p of man.padroes) {
@@ -321,6 +327,8 @@ export function medirSinaisLivro(capitulos: { numero: number; texto: string }[])
       cota: { max: p.alvo }, // orc10k × palavras do LIVRO — a escala para a qual foi feito
       fora_da_cota: p.acima,
       exemplos: p.exemplos,
+      taxa_por_10k: taxa(p.n),
+      teto_por_10k: p.orc10k,
     });
   }
   for (const m of contarMuletas(manuscrito)) {
@@ -330,9 +338,134 @@ export function medirSinaisLivro(capitulos: { numero: number; texto: string }[])
       cota: { max: m.alvo },
       fora_da_cota: m.acima,
       exemplos: [],
+      taxa_por_10k: taxa(m.n),
+      teto_por_10k: MULETAS.find((x) => x.termo === m.termo)?.orc10k,
     });
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// SINAL DE LIVRO EM CURSO — o hábito, medido na escala em que ele existe.
+//
+// O gate universal `auto_repeticao` julga o PICO de UM capítulo e nada mais
+// (v2/gates.ts). O que separa a engine da prosa humana, porém, não é o pico —
+// é o hábito: a mediana do acervo é 7 antíteses por capítulo contra 1 do
+// humano, e o humano ENCOSTA no pico uma vez em 128 janelas. Hábito é grandeza
+// de LIVRO, então a medição é de livro e a ação também: reescrever o capítulo
+// que TEM o excesso, nunca bloquear o capítulo seguinte por texto que o
+// escritor não recebe.
+// ---------------------------------------------------------------------------
+
+export interface TaxaMoldeLivro {
+  /** Nome do molde como em maneirismo.ts (ex.: "antítese por negação"). */
+  molde: string;
+  /** Ocorrências somadas nos capítulos medidos. */
+  n: number;
+  palavras: number;
+  taxa_por_10k: number;
+  /** Teto humano da taxa (`Molde.orc10k`). */
+  teto_por_10k: number;
+  /** Contagem-alvo do livro nesta extensão (a mesma régua de `medirSinaisLivro`). */
+  alvo: number;
+  acima: boolean;
+  /** Capítulos com ao menos uma ocorrência, do que mais contribui para o menos. */
+  contribuintes: { capitulo: number; n: number; palavras: number; exemplos: string[] }[];
+}
+
+/**
+ * Taxa de molde por 10 mil palavras sobre os capítulos entregues (os aprovados
+ * até aqui, quando chamada durante a escrita), com a contribuição de cada
+ * capítulo. Reaproveita `medirSinaisLivro` — mesma régua, mesma cota, mesmos
+ * exemplos; o que se acrescenta é a taxa legível e de quem é o excesso.
+ */
+export function medirTaxaLivroEmCurso(capitulos: { numero: number; texto: string }[]): TaxaMoldeLivro[] {
+  if (!capitulos.length) return [];
+  const palavras = countWords(capitulos.map((c) => c.texto).join("\n\n"));
+  const porCapitulo = capitulos.map((c) => ({
+    numero: c.numero,
+    palavras: countWords(c.texto),
+    padroes: contarManeirismos(c.texto, undefined, { maxExemplos: 5 }).padroes,
+  }));
+  return medirSinaisLivro(capitulos)
+    .filter((s) => s.sinal.startsWith("molde."))
+    .map((s) => {
+      const molde = s.sinal.slice("molde.".length);
+      const contribuintes = porCapitulo
+        .map((c) => {
+          const p = c.padroes.find((x) => x.nome === molde);
+          return { capitulo: c.numero, n: p?.n ?? 0, palavras: c.palavras, exemplos: p?.exemplos ?? [] };
+        })
+        .filter((c) => c.n > 0)
+        .sort((a, b) => b.n - a.n || a.capitulo - b.capitulo);
+      return {
+        molde,
+        n: Number(s.valor),
+        palavras,
+        taxa_por_10k: s.taxa_por_10k ?? 0,
+        teto_por_10k: s.teto_por_10k ?? 0,
+        alvo: s.cota?.max ?? 0,
+        acima: s.fora_da_cota,
+        contribuintes,
+      };
+    });
+}
+
+export interface AlvoReescritaTaxa {
+  capitulo: number;
+  /** Moldes que puxaram este capítulo para a reescrita (chave da trava anti-laço). */
+  moldes: string[];
+  correcoes: { local: string; problema: string; instrucao: string }[];
+}
+
+/** Cota proporcional de um capítulo sob o teto humano do livro (mesma fórmula do alvo). */
+function cotaDoCapitulo(teto10k: number, palavras: number): number {
+  return Math.max(1, Math.round((teto10k * palavras) / 10_000));
+}
+
+/**
+ * Quem reescrever quando a taxa do livro estoura. A ação é de LIVRO e o alvo é
+ * o capítulo que TEM o excesso: os maiores contribuintes, em ordem, até que o
+ * livro projetado (cada alvo reduzido à sua cota proporcional) caiba no teto.
+ *
+ * Nenhum número novo entra aqui: o teto é `Molde.orc10k` e a cota por capítulo é
+ * a mesma fórmula (orc10k × palavras / 10.000) já usada pelo alvo do livro.
+ * `jaTentados` é a trava anti-laço: um par (capítulo, molde) é tentado uma vez
+ * por execução — a taxa não bloqueia nada, então insistir só queimaria tokens.
+ */
+export function planejarReescritaDeTaxa(
+  taxas: TaxaMoldeLivro[],
+  opts?: { jaTentados?: ReadonlySet<string>; capituloEmCurso?: number }
+): AlvoReescritaTaxa[] {
+  const jaTentados = opts?.jaTentados ?? new Set<string>();
+  const porCapitulo = new Map<number, AlvoReescritaTaxa>();
+  for (const t of taxas) {
+    if (!t.acima) continue;
+    let projetado = t.n;
+    for (const c of t.contribuintes) {
+      if (projetado <= t.alvo) break;
+      const cota = cotaDoCapitulo(t.teto_por_10k, c.palavras);
+      if (c.n <= cota) continue; // este capítulo já está dentro da própria cota
+      projetado -= c.n - cota;
+      if (jaTentados.has(`${c.capitulo}|${t.molde}`)) continue;
+      const alvoCap = porCapitulo.get(c.capitulo) ?? { capitulo: c.capitulo, moldes: [], correcoes: [] };
+      alvoCap.moldes.push(t.molde);
+      alvoCap.correcoes.push({
+        local: `capítulo ${c.capitulo}`,
+        problema:
+          `o livro acumulou ${t.n}× o molde "${t.molde}" em ${t.palavras} palavras ` +
+          `(${t.taxa_por_10k}/10k contra o teto de prosa humana publicada, ${t.teto_por_10k}/10k). ` +
+          `Deste capítulo vêm ${c.n} das ocorrências` +
+          (c.exemplos.length ? `; exemplos deste capítulo: ${c.exemplos.map((e) => JSON.stringify(e)).join(" · ")}` : ""),
+        instrucao:
+          `reduza o molde "${t.molde}" a no máximo ${cota} ocorrência(s) NESTE capítulo, ` +
+          `reescrevendo cada trecho marcado numa forma afirmativa direta. ` +
+          `Não corte evento, fato, virada nem gancho: só a forma da frase muda.`,
+      });
+      porCapitulo.set(c.capitulo, alvoCap);
+    }
+  }
+  return [...porCapitulo.values()].sort((a, b) => a.capitulo - b.capitulo);
 }
 
 /**

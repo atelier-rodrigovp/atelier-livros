@@ -13,7 +13,7 @@ import {
   rodarGatesCapitulo,
   validarSaidaJson,
 } from "./gates.js";
-import { medirSinais } from "./sinais.js";
+import { medirSinais, medirTaxaLivroEmCurso, planejarReescritaDeTaxa } from "./sinais.js";
 import type { SceneSpec, SkillContract } from "./tipos.js";
 
 const base: SkillContract = {
@@ -203,56 +203,78 @@ describe("A3 — auto-repetição (classe 1) BLOQUEIA acima do limiar derivado d
   });
 
   // -------------------------------------------------------------------------
-  // META A — a segunda régua: TAXA SUSTENTADA na escala do livro.
-  // Os três casos de aceite rodam contra ARTEFATOS REAIS do repositório, não
-  // contra prosa sintética: é o acervo que provou que a régua de pico sozinha
-  // absolve o hábito.
+  // N1 — AS DUAS RÉGUAS SEPARADAS.
+  // O gate julga o PICO DESTE capítulo. O hábito é grandeza de livro e sai
+  // daqui: vira SINAL de livro com AÇÃO de livro. Os casos rodam contra
+  // ARTEFATOS REAIS do repositório, não contra prosa sintética.
   // -------------------------------------------------------------------------
   const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
   const lerArtefato = (rel: string) => readFileSync(path.join(RAIZ, rel), "utf8");
+  const cap1Canario2 = () => lerArtefato("canario-2-capitulos/capitulo-01-APROVADO-COM-EXCECAO.md");
+  const cap2Canario2 = () => lerArtefato("canario-2-capitulos/capitulo-02-BLOQUEADO.md");
 
-  // Capítulo limpo de qualquer molde, só para dar BASE de palavras ao acumulado.
+  // Capítulo LIMPO de verdade: nenhum molde e nenhum n-grama sobrerrepresentado.
+  // Os módulos das quatro listas são coprimos entre si, então a combinação só se
+  // repetiria depois de 12.012 frases — o texto não tem tique nenhum a marcar.
+  const SUJ = ["A porteira", "O carteiro", "A vizinha", "O rapaz", "A menina", "O senhor", "A cozinheira", "O jardineiro", "A moça", "O guarda", "A médica", "O motorista"];
+  const VERB = ["guardou", "abriu", "fechou", "contou", "varreu", "levou", "trouxe", "dobrou", "molhou", "limpou", "pintou"];
+  const OBJ = ["a chave", "o caderno", "a cortina", "o pacote", "a escada", "o tapete", "a bandeja"];
+  const LOC = ["no corredor", "na varanda", "na cozinha", "no quintal", "na garagem", "no sótão", "na sala", "no jardim", "na copa", "no terraço", "na oficina", "no barracão", "na antessala"];
   function capLimpo(palavras: number): string {
     const blocos: string[] = [];
     let n = 0;
     for (let i = 0; n < palavras; i++) {
-      const frase = NEUTRAS[i % NEUTRAS.length];
+      const frase = `${SUJ[i % SUJ.length]} ${VERB[i % VERB.length]} ${OBJ[i % OBJ.length]} ${LOC[i % LOC.length]}.`;
       blocos.push(frase);
       n += frase.split(/\s+/).length;
     }
     return blocos.join("\n\n");
   }
 
-  it("canário 2, cap 1 (aprovado com exceção): passava no pico e agora BLOQUEIA por taxa", () => {
-    const cap1 = lerArtefato("canario-2-capitulos/capitulo-01-APROVADO-COM-EXCECAO.md");
-    const r = gateAutoRepeticao(cap1);
-    expect(r.passou).toBe(false);
-    expect(r.evidencia).toContain("antítese por negação");
-    expect(r.evidencia).toContain("taxa acumulada");
-    // e a régua ANTIGA (só pico) continuaria absolvendo: 7 antíteses ≤ limiar 8
+  // A1 — o teste que prova o conserto. Antes, este capítulo bloqueava do 3 ao 13.
+  it("A1: capítulo SEM NENHUM molde, com os caps 1–2 do canário no histórico, PASSA", () => {
+    const anteriores = [
+      { numero: 1, trecho: cap1Canario2() },
+      { numero: 2, trecho: cap2Canario2() },
+    ];
+    const limpo = capLimpo(2500);
+    expect(contarManeirismos(limpo).padroes.every((p) => p.n === 0)).toBe(true);
+    const falhos = rodarGatesCapitulo({ texto: limpo, contrato: base, anteriores }).filter((g) => !g.passou);
+    expect(falhos.map((g) => g.gate)).not.toContain("auto_repeticao");
+  });
+
+  // A2 — o pico absolve o capítulo 1 do canário; o SINAL DE LIVRO é que o acusa.
+  it("A2: canário 2 cap 1 passa no gate de capítulo e o SINAL DE LIVRO acusa a taxa", () => {
+    const cap1 = cap1Canario2();
+    expect(gateAutoRepeticao(cap1).passou).toBe(true);
     expect(contarManeirismos(cap1).padroes.every((p) => p.n <= p.limiarCap)).toBe(true);
+
+    const taxa = medirTaxaLivroEmCurso([{ numero: 1, texto: cap1 }]);
+    const antitese = taxa.find((t) => t.molde === "antítese por negação")!;
+    expect(antitese.n).toBe(7);
+    expect(antitese.teto_por_10k).toBe(10);
+    expect(antitese.taxa_por_10k).toBeCloseTo(25.1, 1);
+    expect(antitese.acima).toBe(true);
+    // e a AÇÃO aponta o capítulo que TEM o excesso, não o próximo
+    const alvos = planejarReescritaDeTaxa(taxa);
+    expect(alvos.map((a) => a.capitulo)).toContain(1);
   });
 
-  it("canário 2: com o cap 1 no histórico, o cap 2 bloqueia pela taxa dos DOIS", () => {
-    const cap1 = lerArtefato("canario-2-capitulos/capitulo-01-APROVADO-COM-EXCECAO.md");
-    const cap2 = lerArtefato("canario-2-capitulos/capitulo-02-BLOQUEADO.md");
-    const r = gateAutoRepeticao(cap2, [{ numero: 1, trecho: cap1 }]);
-    expect(r.passou).toBe(false);
-    expect(r.evidencia).toContain("2 capítulo(s)");
+  it("A3: capítulo com 9 antíteses BLOQUEIA no gate de capítulo (pico 8)", () => {
+    expect(gateAutoRepeticao(capComAntiteses(9)).passou).toBe(false);
+    expect(gateAutoRepeticao(capComAntiteses(8)).passou).toBe(true);
   });
 
-  it("canário longo, cap 1 (1 antítese): continua PASSANDO, sozinho e com histórico", () => {
-    const cap = lerArtefato("canario-longo-capitulos/capitulo-01-REPROVADO.md");
-    expect(gateAutoRepeticao(cap).passou).toBe(true);
-    // com base acumulada bem acima da janela de medição, segue passando:
-    // ocorrência única não é auto-repetição.
-    expect(gateAutoRepeticao(cap, [{ numero: 1, trecho: capLimpo(6000) }]).passou).toBe(true);
+  it("a trava anti-laço não repete o mesmo par (capítulo, molde)", () => {
+    const taxa = medirTaxaLivroEmCurso([{ numero: 1, texto: cap1Canario2() }]);
+    const primeira = planejarReescritaDeTaxa(taxa);
+    expect(primeira.length).toBeGreaterThan(0);
+    const jaTentados = new Set(primeira.flatMap((a) => a.moldes.map((m) => `${a.capitulo}|${m}`)));
+    expect(planejarReescritaDeTaxa(taxa, { jaTentados })).toEqual([]);
   });
 
-  it("pico humano isolado (8×) com histórico limpo PASSA — o pico é legítimo uma vez", () => {
-    const anteriores = [1, 2, 3, 4].map((numero) => ({ numero, trecho: capLimpo(2500) }));
-    const r = gateAutoRepeticao(capComAntiteses(8), anteriores);
-    expect(r.passou).toBe(true);
+  it("canário longo, cap 1 (1 antítese): continua PASSANDO no pico", () => {
+    expect(gateAutoRepeticao(lerArtefato("canario-longo-capitulos/capitulo-01-REPROVADO.md")).passou).toBe(true);
   });
 });
 
