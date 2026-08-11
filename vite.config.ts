@@ -35,6 +35,19 @@ export default defineConfig({
     __COMMIT_SHA__: JSON.stringify(COMMIT_SHA),
     __BUILD_DIRTY__: JSON.stringify(BUILD_DIRTY),
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (/node_modules\/(react|react-dom|react-router|react-router-dom)\//.test(id)) return "vendor-react";
+          if (id.includes("node_modules/@supabase/")) return "vendor-data";
+          if (id.includes("node_modules/lucide-react/")) return "vendor-icons";
+          if (id.includes("node_modules/@radix-ui/") || id.includes("node_modules/@tanstack/")) return "vendor-ui";
+        },
+      },
+    },
+  },
   test: {
     environment: "jsdom",
     globals: true,
