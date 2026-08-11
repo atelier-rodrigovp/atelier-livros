@@ -61,12 +61,19 @@ voz, antes da fundação).
 ## Setup (resumo — detalhes em `SETUP-CREDENCIAIS.md`)
 
 ### 1) Supabase
-1. Crie um projeto. Em **SQL Editor**, rode em ordem: `supabase/schema.sql`,
-   `supabase/policies.sql`, `supabase/storage.sql` e, para a Engine V2,
-   `supabase/engine_v2.sql` (todos idempotentes).
-2. **Storage:** crie 4 buckets privados — `manuscritos`, `epubs`, `capas`, `pacotes`.
-3. **Auth:** crie seu usuário e **desative signups** (uso próprio). Login por
+1. Crie um projeto. A fonte canônica de ordem e dependências é
+   `supabase/migrations.manifest.json`. Valide-a localmente, sem acessar banco ou rede:
+   `npm run test:migrations`.
+2. **Auth:** crie seu usuário e **desative signups** (uso próprio). Login por
    e-mail+senha ou **magic link**.
+3. **Storage:** crie 5 buckets privados — `manuscritos`, `epubs`, `capas`, `pacotes`
+   e `autores`.
+4. Siga a ordem `APLICAR` exibida pelo comando e o bootstrap em
+   `docs/runbook-migrations.md`. Ele inclui o schema
+   base, RLS, Storage, autores, posts, primitivas de confiabilidade exigidas pelo worker
+   e todas as evoluções da Engine V2. `supabase/producao.sql` é o único SQL opcional.
+   O item `PULAR producao.sql` não faz parte da instalação nova. Aplique cada arquivo
+   manualmente no SQL Editor; o repositório nunca aplica DDL.
 
 ### 2) Front (GitHub Pages)
 ```
@@ -131,6 +138,7 @@ npm test                                 # front (vitest)
 cd worker && npx vitest run              # worker (TS): suíte completa
 cd worker && npm run typecheck           # tsc --noEmit, strict
 python tools/test_quality_parity.py      # paridade TS ↔ Python dos detectores
+npm run test:migrations                  # manifesto/ordem, sem banco e sem rede
 ```
 Não documente contagem fixa de testes — reporte a saída atual do comando.
 

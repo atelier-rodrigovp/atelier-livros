@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "migrations": [
+    {
+      "id": "001-schema",
+      "file": "schema.sql",
+      "classification": "obrigatoria",
+      "freshInstall": true,
+      "dependsOn": [],
+      "description": "Schema relacional base, fila, vendas e controle do worker."
+    },
+    {
+      "id": "002-policies",
+      "file": "policies.sql",
+      "classification": "obrigatoria",
+      "freshInstall": true,
+      "dependsOn": ["001-schema"],
+      "description": "RLS owner-scoped das tabelas do schema base."
+    },
+    {
+      "id": "003-storage",
+      "file": "storage.sql",
+      "classification": "obrigatoria",
+      "freshInstall": true,
+      "dependsOn": ["002-policies"],
+      "description": "Políticas owner-scoped dos cinco buckets privados."
+    },
+    {
+      "id": "004-authors",
+      "file": "authors.sql",
+      "classification": "obrigatoria",
+      "freshInstall": true,
+      "dependsOn": ["001-schema", "002-policies"],
+      "description": "Autores e vínculo opcional entre projeto e autor."
+    },
+    {
+      "id": "005-social-posts",
+      "file": "social_posts.sql",
+      "classification": "obrigatoria",
+      "freshInstall": true,
+      "dependsOn": ["004-authors"],
+      "description": "Rascunhos de posts associados a autores e projetos."
+    },
+    {
+      "id": "006-reliability",
+      "file": "reliability.sql",
+      "classification": "obrigatoria",
+      "freshInstall": true,
+      "dependsOn": ["001-schema", "002-policies"],
+      "description": "Claim atômico, deduplicação e promoção transacional exigidos pelo worker."
+    },
+    {
+      "id": "007-engine-v2",
+      "file": "engine_v2.sql",
+      "classification": "evolucao",
+      "freshInstall": true,
+      "dependsOn": ["001-schema", "002-policies"],
+      "description": "Estado canônico, runs, pareceres e fichas da Engine V2."
+    },
+    {
+      "id": "008-engine-v2-fluxo",
+      "file": "engine_v2_fluxo.sql",
+      "classification": "evolucao",
+      "freshInstall": true,
+      "dependsOn": ["007-engine-v2"],
+      "description": "Snapshot hash-bound de aprovação do briefing."
+    },
+    {
+      "id": "009-engine-v2-autorizacoes",
+      "file": "engine_v2_autorizacoes.sql",
+      "classification": "evolucao",
+      "freshInstall": true,
+      "dependsOn": ["007-engine-v2"],
+      "description": "Autorizações fail-closed por projeto e função de ownership compartilhada."
+    },
+    {
+      "id": "010-engine-v2-historico",
+      "file": "engine_v2_historico.sql",
+      "classification": "evolucao",
+      "freshInstall": true,
+      "dependsOn": ["008-engine-v2-fluxo", "009-engine-v2-autorizacoes"],
+      "description": "Histórico append-only, preferências e proteção de runs e pareceres."
+    },
+    {
+      "id": "011-producao",
+      "file": "producao.sql",
+      "classification": "opcional",
+      "freshInstall": false,
+      "dependsOn": ["001-schema"],
+      "description": "Colunas opcionais para futura promoção dos controles de produção."
+    }
+  ]
+}

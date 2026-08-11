@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:migrations": "node --test tools/validate-migrations.test.mjs && node tools/validate-migrations.mjs",
     "test:watch": "vitest",
     "prontidao": "cd worker && npx tsx scripts/prontidao.ts"
   },

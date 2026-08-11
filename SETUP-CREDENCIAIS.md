@@ -47,15 +47,21 @@
      `SUPABASE_SERVICE_ROLE_KEY` (worker). **NUNCA no front.**
 4. Pegue também seu **User ID** (depois de criar seu usuário, passo 6):
    **Authentication → Users → (seu usuário) → copiar UID** → `OWNER_USER_ID` (worker).
-5. Rode os SQLs (no painel **SQL Editor**, em ordem):
-   - cole e execute `supabase/schema.sql`
-   - cole e execute `supabase/policies.sql`
+5. Valide localmente a ordem canônica, sem acessar banco ou rede:
+   ```powershell
+   npm run test:migrations
+   ```
+   O comando marca cada item como `APLICAR` ou `PULAR`. Não aplique SQL ainda.
 6. **Crie o SEU usuário** (uso próprio, signup desativado):
    **Authentication → Users → Add user** → e-mail `rodrigo_vp@hotmail.com` + uma
    senha forte (essa é a senha que VOCÊ usa para logar na plataforma).
    Em **Authentication → Providers → Email**, desative "Enable Sign-ups".
-7. **Storage → Create bucket** (privados): `manuscritos`, `epubs`, `capas`, `pacotes`.
-8. (Opcional) CLI:
+7. **Storage → Create bucket** (privados): `manuscritos`, `epubs`, `capas`, `pacotes`,
+   `autores`.
+8. No **SQL Editor**, aplique manualmente somente os dez itens `APLICAR`, exatamente na
+   ordem exibida. `PULAR producao.sql` não faz parte da instalação nova. O passo a passo,
+   os preflights e o rollback estão em `docs/runbook-migrations.md`.
+9. (Opcional) CLI:
    ```powershell
    npm install -g supabase
    supabase login       # abre o navegador, você aprova
@@ -115,7 +121,8 @@ MODEL=opus
 ## 6) Ordem de execução (do zero ao ar)
 1. Criar contas (1, 2, 3) com `rodrigo_vp@hotmail.com`.
 2. `gh auth login`, `supabase login`, `netlify login` (logins únicos no navegador).
-3. Rodar `schema.sql` e `policies.sql` no Supabase; criar buckets; criar seu usuário.
+3. Rodar `npm run test:migrations`; criar seu usuário; criar os cinco buckets; aplicar
+   no Supabase somente os dez itens `APLICAR`, na ordem do manifesto/runbook.
 4. Preencher `.env` (front) e `worker/.env` (worker) com as chaves.
 5. Abrir o Claude Code na pasta e colar o Prompt de arranque (Seção 16 do spec) →
    FASE 0.
@@ -138,8 +145,8 @@ MODEL=opus
 ### Checklist rápido
 - [ ] Conta GitHub criada + `gh auth login`
 - [ ] Projeto Supabase criado; URL/anon/service_role copiados
-- [ ] `schema.sql` + `policies.sql` executados
-- [ ] Buckets `manuscritos/epubs/capas/pacotes` criados
+- [ ] `npm run test:migrations` verde e sequência obrigatória do manifesto aplicada
+- [ ] Buckets `manuscritos/epubs/capas/pacotes/autores` criados
 - [ ] Meu usuário criado + signups desativados + UID copiado
 - [ ] Conta Netlify criada + variáveis públicas configuradas
 - [ ] `.env` (front) e `worker/.env` preenchidos

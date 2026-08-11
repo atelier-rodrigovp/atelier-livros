@@ -45,6 +45,9 @@ jobs:
       - name: Testes
         run: npm test -- --run
 
+      - name: Manifesto e ordem das migrations
+        run: npm run test:migrations
+
       - name: Lint
         run: npm run lint
 
