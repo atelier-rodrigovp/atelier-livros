@@ -55,11 +55,18 @@ import { comRetrySb } from "./retry.js";
 import { contarManeirismos, resumoManeirismo, diagnosticarRepeticao } from "./maneirismo.js";
 import { existsSync } from "node:fs";
 import { InfrastructureRetryError, QualityBlockedError } from "./job-errors.js";
-import { decidePublication, verificarEpubFonte } from "./publication-gate.js";
+import { verificarEpubFonte } from "./publication-gate.js";
 import { createHash } from "node:crypto";
 import { applyQualityException, decideQualityState, hashText, type QualityState } from "./quality-state.js";
 import { resolveChapterState, deveSincronizar } from "./chapter-state.js";
-import { executePublicationTransaction, type PublicationFile } from "./publication-transaction.js";
+import {
+  assertEpubBuildSucceeded,
+  assertEpubValidationSucceeded,
+  buildPublicationEvidence,
+  expectedChapterCount,
+  verifyInstalledSkillManifest,
+} from "./jobs/publication-evidence.js";
+import { publishVerified, snapshotPublication, uploadPublicationBytes } from "./jobs/publication.js";
 import { advanceEditionStatus, type EditionStatus } from "./state-machine.js";
 import { classifyRunnerOutcome } from "./runner-outcome.js";
 import {
@@ -1279,17 +1286,20 @@ async function escreverLivro(job: Job, hb?: Heartbeat) {
     try { qualityStates.set(c.numero, JSON.parse(await readFile(qPath, "utf8")) as QualityState); }
     catch { qualityStates.set(c.numero, null); }
   }
-  const mestreText = await readText(mestre);
   const epubRel = state?.epub_caminho;
   const epubPath = epubRel ? path.join(dir, epubRel) : "";
+  if (!epubPath || !(await exists(epubPath))) {
+    throw new QualityBlockedError("PUBLICATION_GATE", ["EPUB_MISSING: EPUB ausente"]);
+  }
+  const snapshot = await snapshotPublication({ chapters: caps, manuscriptPath: mestre, epubPath, read: (file) => readFile(file), countWords });
   // EPUB↔mestre por hash (A17): mestre alterado após a construção ⇒ EPUB_STALE.
   let epubCoerenteComMestre = false;
-  if (epubPath && (await exists(epubPath))) {
-    const epubSha = createHash("sha256").update(await readFile(epubPath)).digest("hex");
+  if (epubPath) {
+    const epubSha = createHash("sha256").update(snapshot.bytesByPath.get(epubPath)!).digest("hex");
     const fontePath = path.join(dir, "quality", "epub-fonte.json");
     let registro = null;
     try { registro = JSON.parse(await readFile(fontePath, "utf8")); } catch { /* primeiro registro */ }
-    const v = verificarEpubFonte(registro, hashText(mestreText), epubSha);
+    const v = verificarEpubFonte(registro, hashText(snapshot.manuscriptText), epubSha);
     if (v.novoRegistro) {
       await mkdir(path.join(dir, "quality"), { recursive: true });
       await writeFile(fontePath, JSON.stringify(v.novoRegistro, null, 2) + "\n", "utf8");
@@ -1297,36 +1307,17 @@ async function escreverLivro(job: Job, hb?: Heartbeat) {
     epubCoerenteComMestre = v.coerente;
     if (!v.coerente) console.warn(`[epub] ${v.motivo}`);
   }
-  const decision = decidePublication({
+  const evidence = buildPublicationEvidence({
     chaptersExpected: total,
-    chapters: await Promise.all(caps.map(async (c) => ({ numero: c.numero, text: await readText(c.file), quality: qualityStates.get(c.numero) ?? null }))),
-    manuscriptText: mestreText,
-    manuscriptMatchesChapters: (await Promise.all(caps.map(async (c) => mestreText.includes((await readText(c.file)).trim())))).every(Boolean),
-    epubPresent: Boolean(epubPath && await exists(epubPath)),
+    chapters: snapshot.chapters.map((chapter) => ({ ...chapter, quality: qualityStates.get(chapter.numero) ?? null })),
+    manuscriptText: snapshot.manuscriptText,
+    epubPresent: snapshot.bytesByPath.has(epubPath),
     epubMatchesManifest: Boolean(state?.epub_gerado) && epubCoerenteComMestre,
-    metaTextFree: true,
-    continuityValid: [...qualityStates.values()].every((q) => q?.status === "approved" || q?.status === "approved_with_exception"),
-    skillManifestValid: true, // o processo só inicia após preflight de hashes em index.ts
+    skillManifestValid: await verifyInstalledSkillManifest(RUNNER_PATH),
   });
-  if (decision.decision !== "approved") {
-    throw new QualityBlockedError("PUBLICATION_GATE", decision.blockers.map((b) => `${b.code}: ${b.message}`), "Gate final de publicação reprovado.");
-  }
 
-  const publicationFiles: PublicationFile[] = [];
-  for (const c of caps) {
-    const txt = await readText(c.file);
-    publicationFiles.push({
-      kind: "chapter", bucket: "manuscritos", localPath: c.file,
-      filename: `capitulo-${String(c.numero).padStart(2, "0")}.md`, numero: c.numero,
-      titulo: txt.split("\n").find((l) => l.startsWith("#"))?.replace(/^#+\s*/, "").trim() ?? null,
-      palavras: countWords(txt),
-    });
-  }
-  publicationFiles.push({ kind: "manuscript", bucket: "manuscritos", localPath: mestre, filename: "MANUSCRITO-MESTRE.md" });
-  publicationFiles.push({ kind: "epub", bucket: "epubs", localPath: epubPath, filename: path.basename(epubPath) });
-  await executePublicationTransaction({ owner: OWNER, projectId: job.project_id!, editionId: edicao.id, files: publicationFiles }, {
-    read: (p) => readFile(p),
-    upload: (bucket, key, localPath) => uploadFile(bucket, key, localPath),
+  await publishVerified({ owner: OWNER, projectId: job.project_id!, editionId: edicao.id, snapshot, evidence, stage: "PUBLICATION_GATE" }, {
+    uploadBytes: uploadPublicationBytes,
     writeManifest: async (manifest) => {
       await mkdir(path.join(dir, "quality"), { recursive: true });
       await writeFile(path.join(dir, "quality", "publication-manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
@@ -1416,11 +1407,14 @@ async function gerarEpub(job: Job) {
 
   // capa SEMPRE embutida (obrigatória)
   const args = [edicaoKindleScript("build_epub.py"), "--manuscript", manuscrito, "--config", cfgPath, "--output", out, "--cover", capaPng];
+  // Arquivo residual de uma tentativa anterior nunca satisfaz o pós-check atual.
+  await rm(out, { force: true });
   const r = await run(PY_BIN, args, { cwd: dir });
-  if (!(await exists(out))) throw new Error(`build_epub falhou (rc=${r.code}): ${(r.err || r.out).slice(-400)}`);
+  assertEpubBuildSucceeded(r, await exists(out));
 
-  // Validação (não bloqueante se epubcheck ausente)
+  // Validação fail-closed: qualquer retorno não-zero impede staging e promoção.
   const v = await run(PY_BIN, [edicaoKindleScript("validate_epub.py"), out], { cwd: dir });
+  assertEpubValidationSucceeded(v);
 
   const caps = await chaptersOnDisk(sub, 1);
   const editionQualityDir = path.join(dir, "quality", edicao.id);
@@ -1434,25 +1428,23 @@ async function gerarEpub(job: Job) {
     }
     qualityStates.set(c.numero, q);
   }
-  const mestreText = await readText(manuscrito);
-  const decision = decidePublication({
-    chaptersExpected: Number(proj.total_capitulos ?? caps.length),
-    chapters: await Promise.all(caps.map(async (c) => ({ numero: c.numero, text: await readText(c.file), quality: qualityStates.get(c.numero) ?? null }))),
-    manuscriptText: mestreText,
-    manuscriptMatchesChapters: (await Promise.all(caps.map(async (c) => mestreText.includes((await readText(c.file)).trim())))).every(Boolean),
-    epubPresent: true, epubMatchesManifest: true, metaTextFree: true,
-    continuityValid: [...qualityStates.values()].every((q) => q?.status === "approved" || q?.status === "approved_with_exception"),
-    skillManifestValid: true,
+  await gateManuscrito(sub);
+  const snapshot = await snapshotPublication({ chapters: caps, manuscriptPath: manuscrito, epubPath: out, read: (file) => readFile(file), countWords });
+  const epubSha = createHash("sha256").update(snapshot.bytesByPath.get(out)!).digest("hex");
+  const fontePath = path.join(editionQualityDir, "epub-fonte.json");
+  const binding = verificarEpubFonte(null, hashText(snapshot.manuscriptText), epubSha);
+  await mkdir(editionQualityDir, { recursive: true });
+  if (binding.novoRegistro) await writeFile(fontePath, JSON.stringify(binding.novoRegistro, null, 2) + "\n", "utf8");
+  const evidence = buildPublicationEvidence({
+    chaptersExpected: expectedChapterCount(proj.total_capitulos),
+    chapters: snapshot.chapters.map((chapter) => ({ ...chapter, quality: qualityStates.get(chapter.numero) ?? null })),
+    manuscriptText: snapshot.manuscriptText,
+    epubPresent: snapshot.bytesByPath.has(out),
+    epubMatchesManifest: binding.coerente,
+    skillManifestValid: await verifyInstalledSkillManifest(RUNNER_PATH),
   });
-  if (decision.decision !== "approved") throw new QualityBlockedError("EPUB_PUBLICATION_GATE", decision.blockers.map((b) => `${b.code}: ${b.message}`));
-  const publicationFiles: PublicationFile[] = await Promise.all(caps.map(async (c) => {
-    const txt = await readText(c.file);
-    return { kind: "chapter" as const, bucket: "manuscritos" as const, localPath: c.file, filename: `capitulo-${String(c.numero).padStart(2, "0")}.md`, numero: c.numero, titulo: txt.split("\n").find((l) => l.startsWith("#"))?.replace(/^#+\s*/, "").trim() ?? null, palavras: countWords(txt) };
-  }));
-  publicationFiles.push({ kind: "manuscript", bucket: "manuscritos", localPath: manuscrito, filename: "MANUSCRITO-MESTRE.md" });
-  publicationFiles.push({ kind: "epub", bucket: "epubs", localPath: out, filename: path.basename(out) });
-  await executePublicationTransaction({ owner: OWNER, projectId: edicao.project_id, editionId: edicao.id, files: publicationFiles }, {
-    read: (p) => readFile(p), upload: (bucket, key, localPath) => uploadFile(bucket, key, localPath),
+  await publishVerified({ owner: OWNER, projectId: edicao.project_id, editionId: edicao.id, snapshot, evidence, stage: "EPUB_PUBLICATION_GATE" }, {
+    uploadBytes: uploadPublicationBytes,
     writeManifest: async (manifest) => { await mkdir(editionQualityDir, { recursive: true }); await writeFile(path.join(editionQualityDir, "publication-manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8"); },
     promote: async ({ owner, projectId, editionId, manifest, chapters, artifacts }) => {
       const { error } = await sb.rpc("promote_publication", { p_owner: owner, p_project_id: projectId, p_edition_id: editionId, p_manifest: manifest, p_chapters: chapters, p_artifacts: artifacts });
