@@ -36,7 +36,8 @@ import { criarProvenienciaEntrada } from "../src/v2/evidencia-externa.js";
 import { invalidarEvidenciaAnterior } from "../src/v2/gerador-evidencia.js";
 import type { FundacaoV2 } from "../src/v2/fundacao.js";
 
-const AQUI = path.dirname(fileURLToPath(import.meta.url));
+const ARQUIVO = fileURLToPath(import.meta.url);
+const AQUI = path.dirname(ARQUIVO);
 const RAIZ = path.resolve(AQUI, "..", "..");
 
 const arg = (n: string) => {
@@ -45,30 +46,50 @@ const arg = (n: string) => {
 };
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 
-const projeto = arg("--projeto");
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-if (!projeto || !UUID.test(projeto)) {
-  console.error("uso: --projeto <uuid> [--saida <arquivo.json>] [--confirmar]");
-  process.exit(1);
-}
-const confirmar = process.argv.includes("--confirmar");
-const saidaInformada = arg("--saida");
-
-interface Passo {
+export interface PassoMaterializacao {
   nome: string;
   comando?: string;
   exit_code: number | null;
   saida: string;
 }
-const passos: Passo[] = [];
-const reg = (nome: string, ok: boolean, saida: string, comando?: string) => {
+
+export class ErroMaterializacao extends Error {}
+
+export function registrarPassoMaterializacao(
+  passos: PassoMaterializacao[],
+  nome: string,
+  ok: boolean,
+  saida: string,
+  comando?: string,
+  escrever: (linha: string) => void = console.log
+): void {
   passos.push({ nome, comando, exit_code: ok ? 0 : 1, saida: saida.slice(0, 400) });
-  console.log(`[${ok ? "OK" : "FALHA"}] ${nome} — ${saida.slice(0, 130)}`);
+  escrever(`[${ok ? "OK" : "FALHA"}] ${nome} — ${saida.slice(0, 130)}`);
   if (!ok) {
-    console.error("\nabortado: passo reprovado. Nenhuma evidência será gerada.");
-    process.exit(1);
+    throw new ErroMaterializacao(`passo reprovado: ${nome} — ${saida.slice(0, 300)}`);
   }
-};
+}
+
+export function finalizarFalhaMaterializacao(
+  erro: unknown,
+  escrever: (linha: string) => void = console.error,
+  definirExitCode: (codigo: number) => void = (codigo) => { process.exitCode = codigo; }
+): void {
+  escrever(`\nabortado: ${erro instanceof Error ? erro.message : String(erro)}. Nenhuma evidência foi gerada.`);
+  definirExitCode(1);
+}
+
+async function main(): Promise<void> {
+const projeto = arg("--projeto");
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+if (!projeto || !UUID.test(projeto)) {
+  throw new ErroMaterializacao("uso: --projeto <uuid> [--saida <arquivo.json>] [--confirmar]");
+}
+const confirmar = process.argv.includes("--confirmar");
+const saidaInformada = arg("--saida");
+const passos: PassoMaterializacao[] = [];
+const reg = (nome: string, ok: boolean, saida: string, comando?: string) =>
+  registrarPassoMaterializacao(passos, nome, ok, saida, comando);
 
 const WORK_DIR = process.env.WORK_DIR;
 if (!WORK_DIR) throw new Error("WORK_DIR não definido no .env do worker");
@@ -214,7 +235,7 @@ if (!confirmar) {
   console.log(`\nnada foi enviado. Chaves que seriam usadas:`);
   for (const d of docs) console.log(`  ${chaveStorage(OWNER, projeto, d.caminho)}`);
   console.log(`\npreflight factual concluído; Storage não foi chamado. Use --confirmar para staging, publicação e conferência técnica.`);
-  process.exit(0);
+  return;
 }
 
 // ---------------------------------------------------------------------------
@@ -353,3 +374,13 @@ if (saidaAbsoluta) {
   console.log(`\nentrada para o harness: ${path.relative(RAIZ, saidaAbsoluta)}`);
 }
 console.log(`\n${passos.length} passos aprovados · ${artefatos.length} artefatos conferidos`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === ARQUIVO) {
+  await main().catch((erro) => {
+    // Nunca use process.exit aqui: no Windows ele pode abortar libuv enquanto
+    // fetch/Supabase ainda liberam handles. exitCode preserva a reprovação e
+    // permite encerramento gracioso do event loop, sem avançar para Storage.
+    finalizarFalhaMaterializacao(erro);
+  });
+}

@@ -1,7 +1,13 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+  ErroMaterializacao,
+  finalizarFalhaMaterializacao,
+  registrarPassoMaterializacao,
+  type PassoMaterializacao,
+} from "../../scripts/v2-materializar-documentos.js";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const fonte = readFileSync(path.resolve(AQUI, "../../scripts/v2-materializar-documentos.ts"), "utf8");
@@ -37,6 +43,38 @@ describe("materializador real permanece fail-closed", () => {
     expect(fonte).toContain('invalidarEvidenciaAnterior(RAIZ, "integracao_real")');
     expect(fonte).toContain(".invalidado-");
     expect(fonte.indexOf("invalidarEvidenciaAnterior")).toBeLessThan(fonte.indexOf('const bucket = sb.storage.from("manuscritos")'));
+  });
+
+  it("autorização recusada retorna erro/exit 1 sem process.exit nem abort abrupto", () => {
+    const passos: PassoMaterializacao[] = [];
+    const linhas: string[] = [];
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => {
+      throw new Error("process.exit não pode ser chamado");
+    }) as never);
+    try {
+      expect(() =>
+        registrarPassoMaterializacao(
+          passos,
+          "autorizacao de producao ativa e vinculada ao projeto",
+          false,
+          "nenhuma autorizacao ativa — fail-closed",
+          undefined,
+          (linha) => linhas.push(linha)
+        )
+      ).toThrow(ErroMaterializacao);
+      expect(exit).not.toHaveBeenCalled();
+      expect(passos).toEqual([
+        expect.objectContaining({ exit_code: 1, saida: "nenhuma autorizacao ativa — fail-closed" }),
+      ]);
+      expect(linhas[0]).toContain("[FALHA]");
+      expect(fonte).not.toContain("process.exit(");
+      const codigos: number[] = [];
+      finalizarFalhaMaterializacao(new ErroMaterializacao("autorização recusada"), (linha) => linhas.push(linha), (codigo) => codigos.push(codigo));
+      expect(codigos).toEqual([1]);
+      expect(linhas.at(-1)).toContain("Nenhuma evidência foi gerada");
+    } finally {
+      exit.mockRestore();
+    }
   });
 
   it("declara que a prova técnica não comprova UI autenticada/RLS", () => {

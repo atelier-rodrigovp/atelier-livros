@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   executarSmoke,
+  extrairObjetoJsonUnico,
   type OpcoesSmoke,
 } from "../../scripts/smoke-provedor.js";
 import {
@@ -29,7 +30,7 @@ class ProvedorRoteirizado implements ProvedorModelo {
   async chamar(chamada: ChamadaModelo): Promise<RespostaModelo> {
     this.chamadas.push(chamada);
     if (this.chamadas.length === 1) {
-      return { texto: JSON.stringify({ ok: true, eco: "prontidao" }), modeloExecutado: chamada.modelo };
+      return { texto: '```json\n{"ok":true,"eco":"prontidao"}\n```', modeloExecutado: chamada.modelo };
     }
     if (this.chamadas.length === 2) throw new ErroProvedor("PROVEDOR_TIMEOUT", "timeout esperado");
     throw new ErroProvedor("PROVEDOR_FALHOU", "modelo recusado");
@@ -102,6 +103,31 @@ class ClienteLedgerFake implements ClienteSupabaseProva {
 }
 
 describe("smoke-provedor endurecido", () => {
+  it("aceita objeto JSON puro ou um unico fence json", () => {
+    expect(extrairObjetoJsonUnico(' {"ok":true,"eco":"prontidao"} ')).toEqual({ ok: true, eco: "prontidao" });
+    expect(extrairObjetoJsonUnico('```json\n{"ok":true,"eco":"prontidao"}\n```')).toEqual({ ok: true, eco: "prontidao" });
+  });
+
+  it("recusa texto extra, objetos multiplos e fences ambiguos sem ecoar conteudo", () => {
+    const segredo = "segredo-nao-deve-aparecer";
+    const casos = [
+      `antes {"ok":true} ${segredo}`,
+      '{"ok":true}\n{"eco":"prontidao"}',
+      '```json\n{"ok":true}\n```\n```json\n{"eco":"prontidao"}\n```',
+      '```\n{"ok":true}\n```',
+      '```json\n{"ok":true}\n``` depois',
+    ];
+    for (const caso of casos) {
+      try {
+        extrairObjetoJsonUnico(caso);
+        throw new Error("caso ambiguo aceito");
+      } catch (erro) {
+        expect(String(erro)).not.toContain(segredo);
+        expect(String(erro)).toMatch(/formato=.*bytes=.*sha256_prefix=/);
+      }
+    }
+  });
+
   it("sem confirmar nao cria provedor, nao chama e nao escreve", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "atelier-smoke-"));
     const saida = path.join(dir, "entrada.json");

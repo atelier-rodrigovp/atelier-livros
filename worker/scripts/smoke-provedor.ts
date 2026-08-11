@@ -6,6 +6,7 @@
 //   npx tsx scripts/smoke-provedor.ts --saida ../.evidencias/provedor-input.json --confirmar
 
 import "dotenv/config";
+import { createHash } from "node:crypto";
 import { access, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,6 +68,39 @@ export function validarPreflightSmoke(opcoes: OpcoesSmoke): string[] {
 function descricaoErro(erro: unknown): string {
   if (erro instanceof ErroProvedor) return `${erro.name}:${erro.codigo}`;
   return erro instanceof Error ? erro.name : typeof erro;
+}
+
+function diagnosticoResposta(texto: string, formato: string): string {
+  const bytes = Buffer.byteLength(texto, "utf8");
+  const hash = createHash("sha256").update(texto, "utf8").digest("hex").slice(0, 12);
+  return `formato=${formato}; bytes=${bytes}; sha256_prefix=${hash}`;
+}
+
+/**
+ * Aceita somente um objeto JSON como resposta inteira, puro ou dentro de um
+ * unico fence `json`. Nao procura primeiro `{...}` dentro de texto: isso faria
+ * uma resposta ambigua parecer estruturada e esconderia objetos adicionais.
+ */
+export function extrairObjetoJsonUnico(texto: string): Record<string, unknown> {
+  const limpo = texto.trim();
+  let json = limpo;
+  if (limpo.startsWith("```")) {
+    const fence = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(limpo);
+    if (!fence) throw new Error(`resposta estruturada recusada: ${diagnosticoResposta(texto, "fence-invalido-ou-multiplo")}`);
+    json = fence[1].trim();
+  } else if (limpo.includes("```")) {
+    throw new Error(`resposta estruturada recusada: ${diagnosticoResposta(texto, "texto-com-fence")}`);
+  }
+  let valor: unknown;
+  try {
+    valor = JSON.parse(json);
+  } catch {
+    throw new Error(`resposta estruturada recusada: ${diagnosticoResposta(texto, "json-invalido-ou-texto-extra")}`);
+  }
+  if (!valor || typeof valor !== "object" || Array.isArray(valor)) {
+    throw new Error(`resposta estruturada recusada: ${diagnosticoResposta(texto, "json-nao-objeto")}`);
+  }
+  return valor as Record<string, unknown>;
 }
 
 function registrar(passos: PassoSmoke[], nome: string, ok: boolean, saida: string): void {
@@ -146,7 +180,7 @@ export async function executarSmoke(
   }
 
   try {
-    const objeto = JSON.parse(bruto) as { ok?: unknown; eco?: unknown };
+    const objeto = extrairObjetoJsonUnico(bruto);
     registrar(
       passos,
       "schema minimo valido",
@@ -154,7 +188,10 @@ export async function executarSmoke(
       `ok=${String(objeto.ok)}; eco=${String(objeto.eco)}`
     );
   } catch (erro) {
-    registrar(passos, "schema minimo valido", false, `erro=${descricaoErro(erro)}`);
+    const detalhe = erro instanceof Error && erro.message.startsWith("resposta estruturada recusada:")
+      ? erro.message
+      : `erro=${descricaoErro(erro)}`;
+    registrar(passos, "schema minimo valido", false, detalhe);
   }
 
   const timeout = await exigirErro(
