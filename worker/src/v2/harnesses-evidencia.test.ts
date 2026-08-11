@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   executarSmoke,
@@ -18,7 +19,7 @@ import {
 import { ErroProvedor, type ChamadaModelo, type ProvedorModelo, type RespostaModelo } from "./provedor.js";
 import { PAPEIS_ENGINE_V2 } from "./tipos.js";
 
-const DIR_WORKER = path.resolve(process.cwd(), "worker");
+const DIR_WORKER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const HEAD = "a".repeat(40);
 const PROJETO = "11111111-1111-4111-8111-111111111111";
 const ALVO = `role-proof:${HEAD}`;
