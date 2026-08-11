@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { BookText, CheckCircle2, Layers, MoreHorizontal, PenLine, Plus, Send, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -35,20 +35,19 @@ function StatusBadge({ s }: { s: Derivado }) {
   );
 }
 
-function Kpi({ label, valor, Icon }: { label: string; valor: number; Icon: typeof BookText }) {
+function PortfolioStat({ label, valor, Icon }: { label: string; valor: number; Icon: typeof BookText }) {
   return (
-    <div className="rounded-xl border bg-card p-4">
-      <div className="flex items-center justify-between">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        <Icon className="h-4 w-4 text-muted-foreground/50" />
+    <div className="flex min-w-0 items-center gap-3 px-5 py-4 first:pl-0 last:pr-0">
+      <Icon className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+      <div className="min-w-0">
+        <p className="text-xl font-semibold tabular-nums leading-none">{valor}</p>
+        <p className="mt-1 truncate text-xs text-muted-foreground">{label}</p>
       </div>
-      <p className="mt-1 text-2xl font-semibold tabular-nums">{valor}</p>
     </div>
   );
 }
 
 export default function Dashboard() {
-  const nav = useNavigate();
   const { online } = useWorkerStatus(15_000);
   const [projects, setProjects] = useState<Project[]>([]);
   const [estados, setEstados] = useState<Record<string, OperationalState>>({});
@@ -218,82 +217,84 @@ export default function Dashboard() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-8">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-semibold tracking-tight">Dashboard</h1>
-          <p className="mt-1 text-muted-foreground">{projects.length ? subtitulo : "Produção editorial."}</p>
+    <div className="mx-auto max-w-6xl space-y-10" aria-labelledby="dashboard-title">
+      <header className="flex items-end justify-between gap-8 border-b pb-6">
+        <div className="max-w-2xl">
+          <h1 id="dashboard-title" className="text-3xl font-semibold tracking-tight">Sua mesa editorial</h1>
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">
+            {projects.length ? `${subtitulo}. Abra uma obra para ver a próxima decisão.` : "Comece pela ideia; a entrevista organiza o briefing antes de qualquer fundação."}
+          </p>
         </div>
-        <Button asChild>
+        <Button asChild className="shrink-0">
           <Link to="/novo-projeto"><Plus className="h-4 w-4" /> Novo projeto</Link>
         </Button>
-      </div>
+      </header>
 
       {projects.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed py-20 text-center">
-          <BookText className="h-10 w-10 text-muted-foreground/50" />
-          <p className="text-muted-foreground">Nenhum projeto ainda.</p>
-          <Button asChild size="sm">
-            <Link to="/novo-projeto"><Plus className="h-4 w-4" /> Criar primeiro projeto</Link>
-          </Button>
-        </div>
-      ) : (
-        <>
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <Kpi label="Livros" valor={kpis.total} Icon={BookText} />
-            <Kpi label="Em produção" valor={kpis.producao} Icon={PenLine} />
-            <Kpi label="Prontos" valor={kpis.prontos} Icon={CheckCircle2} />
-            <Kpi label="Publicados" valor={kpis.publicados} Icon={Send} />
+        <section className="grid min-h-[22rem] place-items-center border-y bg-card/40 px-8 py-16 text-center" aria-labelledby="empty-title">
+          <div className="max-w-md">
+            <BookText className="mx-auto h-9 w-9 text-primary" aria-hidden="true" />
+            <h2 id="empty-title" className="mt-5 text-xl font-semibold">A primeira obra começa pela decisão</h2>
+            <p className="mt-2 text-sm leading-6 text-muted-foreground">
+              Registre a ideia e escolha a direção editorial. Você revisará o briefing antes de autorizar a fundação.
+            </p>
+            <Button asChild className="mt-6">
+              <Link to="/novo-projeto"><Plus className="h-4 w-4" /> Criar primeiro projeto</Link>
+            </Button>
           </div>
-
-          <div>
-            <h2 className="mb-4 text-lg font-semibold tracking-tight">Seus projetos</h2>
-            <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+        </section>
+      ) : (
+        <div className="space-y-10">
+          <section aria-labelledby="portfolio-title">
+            <div className="mb-4 flex items-baseline justify-between gap-4">
+              <h2 id="portfolio-title" className="text-xl font-semibold tracking-tight">Obras em carteira</h2>
+              <p className="text-xs text-muted-foreground">{cards.length} {cards.length === 1 ? "núcleo editorial" : "núcleos editoriais"}</p>
+            </div>
+            <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
               {cards.map((c) =>
                 c.kind === "single" ? (
-                  <div
-                    key={c.project.id}
-                    onClick={() => nav(`/projeto/${c.project.id}`)}
-                    className="group relative flex cursor-pointer gap-4 rounded-xl border bg-card p-4 transition-shadow hover:shadow-md"
-                  >
-                    <MiniCapa p={c.project} />
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <h3 className="line-clamp-2 pr-6 font-semibold leading-snug">{c.project.titulo}</h3>
-                      <p className="text-xs text-muted-foreground">{c.project.genero ?? "—"} · {c.project.idioma_origem}</p>
-                      {(() => {
-                        const ev2 = engineV2[c.project.id];
-                        if (!ev2?.skill) return null;
-                        return (
-                          <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                            Engine V2 · {ev2.skill.id}@{ev2.skill.versao}
-                            {ev2.divergencias > 0 && <Badge variant="warning" className="px-1.5 text-[10px]">migração pendente</Badge>}
-                          </p>
-                        );
-                      })()}
-                      <StatusBadge s={statusDe(c.project)} />
-                      {(() => {
-                        const st = estados[c.project.id];
-                        const tt = c.project.total_capitulos;
-                        if (!st || !tt || st.contadores.produzidos === 0) return null;
-                        const { produzidos, aprovados, sincronizados, em_correcao } = st.contadores;
-                        return (
-                          <div className="pt-1">
-                            <div className="mb-0.5 text-[11px] text-muted-foreground">
-                              {produzidos} produzidos · {aprovados} aprovados · {sincronizados} sincronizados
-                              {em_correcao ? (st.capitulo_bloqueado != null ? ` · cap ${st.capitulo_bloqueado} em correção` : " · 1 em correção") : ""}
+                  <article key={c.project.id} className="relative rounded-xl border bg-card transition-colors hover:border-primary/40">
+                    <Link to={`/projeto/${c.project.id}`} className="group flex min-h-40 gap-4 rounded-xl p-4 pr-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                      <MiniCapa p={c.project} />
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <h3 className="line-clamp-2 font-semibold leading-snug group-hover:text-primary">{c.project.titulo}</h3>
+                        <p className="text-xs text-muted-foreground">{c.project.genero ?? "—"} · {c.project.idioma_origem}</p>
+                        {(() => {
+                          const ev2 = engineV2[c.project.id];
+                          if (!ev2?.skill) return null;
+                          return (
+                            <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                              Engine V2 · {ev2.skill.id}@{ev2.skill.versao}
+                              {ev2.divergencias > 0 && <Badge variant="warning" className="px-1.5 text-xs">migração pendente</Badge>}
+                            </p>
+                          );
+                        })()}
+                        <div className="flex flex-wrap items-center gap-2"><StatusBadge s={statusDe(c.project)} /></div>
+                        {(() => {
+                          const st = estados[c.project.id];
+                          const tt = c.project.total_capitulos;
+                          if (!st || !tt || st.contadores.produzidos === 0) return null;
+                          const { produzidos, aprovados, sincronizados, em_correcao } = st.contadores;
+                          return (
+                            <div className="pt-1">
+                              <div className="mb-0.5 text-xs text-muted-foreground">
+                                {produzidos} produzidos · {aprovados} aprovados · {sincronizados} sincronizados
+                                {em_correcao ? (st.capitulo_bloqueado != null ? ` · cap ${st.capitulo_bloqueado} em correção` : " · 1 em correção") : ""}
+                              </div>
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={`${sincronizados} de ${tt} capítulos sincronizados`} aria-valuemin={0} aria-valuemax={tt} aria-valuenow={sincronizados}>
+                                <div className="h-full bg-primary" style={{ width: `${Math.min(100, (sincronizados / tt) * 100)}%` }} />
+                              </div>
+                              {(st.blocker_humano || st.proxima_acao) && <p className="mt-1 line-clamp-2 text-xs leading-4 text-muted-foreground">{st.blocker_humano ?? st.proxima_acao}</p>}
                             </div>
-                            <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
-                              <div className="h-full bg-primary" style={{ width: `${Math.min(100, (sincronizados / tt) * 100)}%` }} />
-                            </div>
-                          </div>
-                        );
-                      })()}
-                    </div>
-                    <div className="absolute right-2 top-2 opacity-0 transition-opacity group-hover:opacity-100">
+                          );
+                        })()}
+                      </div>
+                    </Link>
+                    <div className="absolute right-2 top-2">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <button onClick={(e) => e.stopPropagation()} className="rounded-md p-1.5 text-muted-foreground hover:bg-muted">
-                            <MoreHorizontal className="h-4 w-4" />
+                          <button type="button" aria-label={`Ações de ${c.project.titulo}`} className="rounded-md border bg-card p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+                            <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
                           </button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
@@ -303,7 +304,7 @@ export default function Dashboard() {
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </div>
-                  </div>
+                  </article>
                 ) : (() => {
                   const prontos = c.volumes.filter((v) => v.status === "pronto" || v.status === "publicado").length;
                   const pendente = c.volumes.find((v) => v.status !== "pronto" && v.status !== "publicado");
@@ -321,13 +322,13 @@ export default function Dashboard() {
                         {c.volumes.map((v) => (
                           <Link key={v.id} to={`/projeto/${v.id}`} className="group/v relative" title={`Vol. ${v.volume}: ${v.titulo}`}>
                             <MiniCapa p={v} size="h-[84px] w-14" />
-                            <span className="absolute left-1 top-1 rounded bg-black/55 px-1 text-[9px] font-medium text-white">v{v.volume}</span>
+                            <span className="absolute left-1 top-1 rounded bg-black/55 px-1 text-xs font-medium text-white">v{v.volume}</span>
                             <span className={`absolute bottom-1 right-1 h-2 w-2 rounded-full ring-1 ring-background ${corDot(statusDe(v).variant)}`} />
                           </Link>
                         ))}
                       </div>
                       <div className="mt-3">
-                        <div className="mb-0.5 flex justify-between text-[11px] text-muted-foreground">
+                        <div className="mb-0.5 flex justify-between text-xs text-muted-foreground">
                           <span>{prontos}/{c.volumes.length} volumes prontos</span>
                         </div>
                         <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
@@ -342,8 +343,24 @@ export default function Dashboard() {
                 })()
               )}
             </div>
-          </div>
-        </>
+          </section>
+
+          <section className="border-y" aria-labelledby="portfolio-state-title">
+            <div className="flex items-center justify-between gap-6 border-b py-3">
+              <div>
+                <h2 id="portfolio-state-title" className="text-base font-semibold">Estado do portfólio</h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">Contexto operacional; a decisão de cada obra permanece no respectivo projeto.</p>
+              </div>
+              <span className="text-xs text-muted-foreground">Worker {online ? "disponível" : "indisponível"}</span>
+            </div>
+            <div className="grid grid-cols-4 divide-x">
+              <PortfolioStat label="Livros" valor={kpis.total} Icon={BookText} />
+              <PortfolioStat label="Em produção" valor={kpis.producao} Icon={PenLine} />
+              <PortfolioStat label="Prontos" valor={kpis.prontos} Icon={CheckCircle2} />
+              <PortfolioStat label="Publicados" valor={kpis.publicados} Icon={Send} />
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );

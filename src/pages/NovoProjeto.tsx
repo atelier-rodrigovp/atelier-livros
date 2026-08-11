@@ -121,6 +121,7 @@ function ComparadorEstilos({
           <div
             key={c.id}
             role={selecionavel ? "button" : undefined}
+            aria-pressed={selecionavel ? sel : undefined}
             tabIndex={selecionavel ? 0 : undefined}
             onClick={selecionavel ? () => onSelecionar?.(c.id) : undefined}
             onKeyDown={
@@ -146,7 +147,7 @@ function ComparadorEstilos({
             <p className="text-xs text-muted-foreground">
               {FAMILIA_SIMPLES[c.familia_editorial] ?? c.familia_editorial}
             </p>
-            <p className="font-mono text-[10px] uppercase tracking-wide text-muted-foreground">
+            <p className="font-mono text-xs uppercase tracking-wide text-muted-foreground">
               contrato e régua {c.versao}
             </p>
             <div>
@@ -226,6 +227,7 @@ function EscolhaEngine({
             key={op.id}
             type="button"
             onClick={() => onChange(op.id)}
+            aria-pressed={sel}
             className={cn(
               "rounded-xl border p-4 text-left text-sm transition-colors",
               sel ? "border-primary bg-primary/5" : "hover:bg-accent"
@@ -283,7 +285,7 @@ function TrilhaWizard({ fase }: { fase: FaseNovoProjeto }) {
           )}
           aria-current={indice === atual ? "step" : undefined}
         >
-          <span className="block font-mono text-[10px] tabular-nums text-muted-foreground">
+          <span className="block text-xs tabular-nums text-muted-foreground">
             {String(indice + 1).padStart(2, "0")}
           </span>
           <span className={cn("font-medium", indice === atual && "text-primary")}>{etapa.label}</span>
@@ -881,30 +883,32 @@ export default function NovoProjeto() {
     const avisos = contratoSel ? avisosContrato(contratoSel) : [];
     const v2Bloqueado = engineEscolhida === "v2" && (!contratoSel || !!erroCapitulos);
     return (
-      <div className="mx-auto max-w-2xl space-y-6">
+      <div className="mx-auto max-w-6xl space-y-6" aria-labelledby="novo-projeto-title">
         <button
+          type="button"
           onClick={() => nav(-1)}
           className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="h-4 w-4" /> Voltar
         </button>
-        <div>
-          <h1 className="text-3xl font-semibold tracking-tight">Novo projeto</h1>
-          <p className="mt-1 text-muted-foreground">
+        <div className="max-w-3xl">
+          <h1 id="novo-projeto-title" className="text-3xl font-semibold tracking-tight">Novo projeto</h1>
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">
             Comece com uma ideia. O arquiteto-de-enredo conduz uma entrevista
             curta; você revisa e aprova o briefing antes de qualquer fundação ou prosa.
           </p>
         </div>
         <TrilhaWizard fase="ideia" />
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-xl">Sua ideia</CardTitle>
-            <CardDescription>
-              Uma a três frases sobre a história. O resto vem na entrevista.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={comecar} className="space-y-4">
+        <form onSubmit={comecar} className="grid items-start gap-10 lg:grid-cols-[minmax(0,1fr)_21rem]">
+          <div className="space-y-9">
+            <section className="border-b pb-8" aria-labelledby="decisao-autoral-title">
+              <div className="mb-5 max-w-2xl">
+                <h2 id="decisao-autoral-title" className="text-xl font-semibold">Decisão autoral</h2>
+                <p className="mt-1 text-sm leading-6 text-muted-foreground">
+                  Dê o ponto de partida em uma a três frases. O restante será apurado na entrevista.
+                </p>
+              </div>
+              <div className="space-y-5">
               <div className="space-y-2">
                 <Label htmlFor="titulo">Título provisório (opcional)</Label>
                 <Input
@@ -942,14 +946,71 @@ export default function NovoProjeto() {
                   A amostra de voz, a fundação e todos os capítulos saem neste idioma.
                 </p>
               </div>
+              </div>
+            </section>
 
+            {engineEscolhida === "v2" && (
+              <section className="border-b pb-8" aria-labelledby="direcao-title">
+                <div className="mb-5">
+                  <h2 id="direcao-title" className="text-xl font-semibold">Direção da obra</h2>
+                  <p className="mt-1 text-sm leading-6 text-muted-foreground">
+                    Registre limites e escolhas que devem prevalecer sobre o perfil editorial.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="decisao-autoral">Decisões do autor (opcional)</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="decisao-autoral"
+                      value={novaDecisao}
+                      onChange={(e) => setNovaDecisao(e.target.value)}
+                      placeholder="Ex.: sem cenas de violência gráfica"
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          adicionarDecisao();
+                        }
+                      }}
+                    />
+                    <Button type="button" variant="outline" size="icon" onClick={adicionarDecisao} aria-label="Adicionar decisão autoral">
+                      <Plus className="h-4 w-4" />
+                    </Button>
+                  </div>
+                  {!!decisoesAutor.length && (
+                    <ul className="divide-y border-y">
+                      {decisoesAutor.map((d, i) => (
+                        <li key={i} className="flex items-center justify-between gap-3 py-2 text-sm">
+                          <span>{d}</span>
+                          <button
+                            type="button"
+                            onClick={() => removerDecisao(i)}
+                            className="rounded p-1 text-muted-foreground hover:text-destructive"
+                            aria-label={`Remover decisão: ${d}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </section>
+            )}
+
+            <section className="space-y-6 border-b pb-8" aria-labelledby="oficina-title">
+              <div>
+                <h2 id="oficina-title" className="text-xl font-semibold">Configuração da oficina</h2>
+                <p className="mt-1 text-sm leading-6 text-muted-foreground">
+                  Escolha o processo e a régua de escrita. Estes dados servem ao diagnóstico técnico.
+                </p>
+              </div>
               <div className="space-y-2">
                 <Label>Engine de escrita</Label>
                 <EscolhaEngine valor={engineEscolhida} onChange={setEngineEscolhida} />
               </div>
 
               {engineEscolhida === "v2" && (
-                <div className="space-y-5 rounded-lg border border-dashed p-4">
+                <div className="space-y-5">
                   <ComparadorEstilos
                     selecionavel
                     selecionado={skillEscolhida}
@@ -984,65 +1045,58 @@ export default function NovoProjeto() {
                       ))}
                   </div>
 
-                  <div className="space-y-1.5">
-                    <Label>Decisões do autor (opcional)</Label>
-                    <p className="text-xs text-muted-foreground">
-                      Instruções suas que valem acima do perfil do livro (camada 3 do
-                      compilador).
-                    </p>
-                    <div className="flex gap-2">
-                      <Input
-                        value={novaDecisao}
-                        onChange={(e) => setNovaDecisao(e.target.value)}
-                        placeholder="Ex.: sem cenas de violência gráfica"
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            adicionarDecisao();
-                          }
-                        }}
-                      />
-                      <Button type="button" variant="outline" size="icon" onClick={adicionarDecisao}>
-                        <Plus className="h-4 w-4" />
-                      </Button>
-                    </div>
-                    {!!decisoesAutor.length && (
-                      <ul className="space-y-1.5">
-                        {decisoesAutor.map((d, i) => (
-                          <li
-                            key={i}
-                            className="flex items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-sm"
-                          >
-                            <span>{d}</span>
-                            <button
-                              type="button"
-                              onClick={() => removerDecisao(i)}
-                              className="text-muted-foreground hover:text-destructive"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
                 </div>
               )}
+              {engineEscolhida === "v1" && <ComparadorEstilos />}
+            </section>
+          </div>
 
-              <div className="flex justify-end">
-                <Button type="submit" size="lg" disabled={iniciando || v2Bloqueado}>
+          <aside className="rounded-xl border bg-card p-5 lg:sticky lg:top-6" aria-labelledby="resumo-title">
+            <h2 id="resumo-title" className="text-lg font-semibold">Revise o rascunho</h2>
+            <dl className="mt-5 divide-y border-y text-sm">
+              <div className="py-3">
+                <dt className="text-xs text-muted-foreground">Obra</dt>
+                <dd className="mt-1 font-medium">{titulo.trim() || "Sem título provisório"}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4 py-3">
+                <dt className="text-xs text-muted-foreground">Idioma</dt>
+                <dd className="text-right font-medium">{IDIOMAS_LIVRO.find((i) => i.codigo === idiomaLivro)?.rotulo}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4 py-3">
+                <dt className="text-xs text-muted-foreground">Processo</dt>
+                <dd className="text-right font-medium">{engineEscolhida === "v2" ? "Engine V2" : "Engine clássica"}</dd>
+              </div>
+              {engineEscolhida === "v2" && (
+                <>
+                  <div className="py-3">
+                    <dt className="text-xs text-muted-foreground">Perfil editorial</dt>
+                    <dd className="mt-1 font-medium">{contratoSel?.nome ?? "Escolha pendente"}</dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-4 py-3">
+                    <dt className="text-xs text-muted-foreground">Extensão estimada</dt>
+                    <dd className="text-right font-medium">{erroCapitulos ? "Revisão necessária" : `${totalCapitulos} cap. · ${Math.round((palavrasEstimadas ?? 0) / 1000)} mil palavras`}</dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-4 py-3">
+                    <dt className="text-xs text-muted-foreground">Decisões autorais</dt>
+                    <dd className="font-medium tabular-nums">{decisoesAutor.length}</dd>
+                  </div>
+                </>
+              )}
+            </dl>
+            <div className="mt-5 border-y bg-muted/30 px-3 py-3 text-xs leading-5 text-muted-foreground">
+              Ao continuar, o projeto fica em rascunho e a entrevista é agendada. Nenhuma fundação ou prosa é iniciada nesta etapa.
+            </div>
+            <Button type="submit" size="lg" className="mt-6 w-full" disabled={iniciando || v2Bloqueado}>
                   {iniciando ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
                     <Wand2 className="h-4 w-4" />
                   )}
-                  Começar entrevista
-                </Button>
-              </div>
-            </form>
-          </CardContent>
-        </Card>
-        {engineEscolhida === "v1" && <ComparadorEstilos />}
+              Criar rascunho e começar entrevista
+            </Button>
+            {v2Bloqueado && <p className="mt-2 text-center text-xs text-destructive">Escolha um perfil e revise o número de capítulos.</p>}
+          </aside>
+        </form>
       </div>
     );
   }
@@ -1134,10 +1188,10 @@ export default function NovoProjeto() {
               </CardHeader>
               <CardContent className="space-y-5 pt-5">
                 <div className="relative max-h-[30rem] overflow-y-auto border-l-2 border-primary/40 bg-muted/15 py-4 pl-6 pr-4">
-                  <span className="absolute left-2 top-4 font-mono text-[9px] uppercase tracking-widest text-muted-foreground [writing-mode:vertical-rl]">
+                  <span className="absolute left-2 top-4 font-mono text-xs uppercase tracking-widest text-muted-foreground [writing-mode:vertical-rl]">
                     prova de voz
                   </span>
-                  <p className="whitespace-pre-wrap font-serif text-[0.95rem] leading-7">
+                  <p className="whitespace-pre-wrap font-serif text-base leading-7">
                     {canarioTexto}
                   </p>
                 </div>
@@ -1306,7 +1360,7 @@ export default function NovoProjeto() {
                         {sel && <Check className="h-3.5 w-3.5" />}
                         {opt}
                         {rec && (
-                          <span className="ml-1 rounded-full bg-primary/15 px-1.5 text-[10px] font-medium text-primary">
+                          <span className="ml-1 rounded-full bg-primary/15 px-1.5 text-xs font-medium text-primary">
                             recomendado
                           </span>
                         )}
