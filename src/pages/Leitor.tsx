@@ -19,10 +19,11 @@ interface Cap { id: string; numero: number; titulo: string | null; storage_path:
 
 type Tema = "claro" | "sepia" | "escuro";
 const TEMAS: Record<Tema, { bg: string; fg: string; muted: string; rule: string }> = {
-  claro: { bg: "#faf6ef", fg: "#241f1a", muted: "#8a7f70", rule: "#e4dccd" },
-  sepia: { bg: "#f3e9d2", fg: "#4a3c28", muted: "#9c8868", rule: "#d9c9a3" },
-  escuro: { bg: "#16130f", fg: "#e9e1d2", muted: "#9a8f7c", rule: "#332c22" },
+  claro: { bg: "#faf6ef", fg: "#241f1a", muted: "#655e54", rule: "#928675" },
+  sepia: { bg: "#f3e9d2", fg: "#3f321f", muted: "#6b5a40", rule: "#9b8356" },
+  escuro: { bg: "#16130f", fg: "#e9e1d2", muted: "#9a8f7c", rule: "#756956" },
 };
+const NOMES_TEMA: Record<Tema, string> = { claro: "Tema claro", sepia: "Tema sépia", escuro: "Tema escuro" };
 
 const FONTES = [17, 19, 21, 23, 26, 29];
 
@@ -35,7 +36,9 @@ const FAMILIAS = [
 ];
 
 // A partir desta largura mostramos duas páginas lado a lado (como um livro).
-const LARGURA_LIVRO_ABERTO = 760;
+const LARGURA_LIVRO_ABERTO = 1500;
+const LARGURA_MAX_LIVRO = 1360;
+const PADDING_HORIZONTAL_LEITURA = 80;
 
 export default function Leitor() {
   const { id } = useParams<{ id: string }>();
@@ -63,12 +66,13 @@ export default function Leitor() {
   const cacheRef = useRef<Record<string, string>>({});
   const viewportRef = useRef<HTMLDivElement>(null);
   const colHostRef = useRef<HTMLDivElement>(null);
+  const tocTriggerRef = useRef<HTMLButtonElement>(null);
   const [dims, setDims] = useState({ w: 0, h: 0 });
 
   const cor = TEMAS[tema];
   const fonte = FONTES[fonteIdx];
   const familia = FAMILIAS[familiaIdx].css;
-  const GAP = 80;
+  const GAP = 48;
   const colW = cols === 2 ? (pageW - GAP) / 2 : pageW;
 
   // ---- carga base: projeto + edições -------------------------------------
@@ -137,8 +141,16 @@ export default function Leitor() {
   useLayoutEffect(() => {
     const host = colHostRef.current;
     if (!host) return;
-    const largura = host.clientWidth;
-    const colunas = largura >= LARGURA_LIVRO_ABERTO ? 2 : 1;
+    const larguraDisponivel = Math.max(
+      0,
+      (viewportRef.current?.clientWidth ?? host.clientWidth) - PADDING_HORIZONTAL_LEITURA
+    );
+    const colunas = larguraDisponivel >= LARGURA_LIVRO_ABERTO ? 2 : 1;
+    const largura = colunas === 2
+      ? Math.min(larguraDisponivel, LARGURA_MAX_LIVRO)
+      : Math.min(larguraDisponivel, fonte * 37);
+    host.style.width = `${largura}px`;
+    host.style.marginInline = "auto";
     const cw = colunas === 2 ? (largura - GAP) / 2 : largura;
     // aplica a largura de coluna antes de medir, para o scrollWidth já refletir
     host.style.columnWidth = cw > 0 ? `${cw}px` : "";
@@ -180,17 +192,33 @@ export default function Leitor() {
     });
   }, [capIdx]);
 
+  const fecharSumario = useCallback(() => {
+    setTocAberto(false);
+    requestAnimationFrame(() => tocTriggerRef.current?.focus());
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const alvo = e.target as HTMLElement | null;
+      if (e.key === "Escape") {
+        if (tocAberto) {
+          e.preventDefault();
+          fecharSumario();
+          return;
+        }
+        if (alvo?.closest("button, input, select, textarea, [contenteditable='true']")) return;
+        nav(`/projeto/${id}`);
+        return;
+      }
+      if (alvo?.closest("button, input, select, textarea, [contenteditable='true']")) return;
       if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown") { e.preventDefault(); proxima(); }
       else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); anterior(); }
-      else if (e.key === "Escape") nav(`/projeto/${id}`);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [proxima, anterior, nav, id]);
+  }, [proxima, anterior, nav, id, tocAberto, fecharSumario]);
 
-  const irPara = (idx: number) => { setCapIdx(idx); setPagina(0); setTocAberto(false); };
+  const irPara = (idx: number) => { setCapIdx(idx); setPagina(0); fecharSumario(); };
 
   // progresso global (capítulos com peso igual; página dentro do capítulo)
   const progresso = caps.length ? ((capIdx + (totalPag ? pagina / totalPag : 0)) / caps.length) * 100 : 0;
@@ -200,7 +228,7 @@ export default function Leitor() {
   if (carregandoBase) {
     return (
       <div className="flex min-h-svh items-center justify-center" style={{ background: cor.bg }}>
-        <Loader2 className="h-6 w-6 animate-spin" style={{ color: cor.muted }} />
+        <Loader2 className="h-6 w-6 animate-spin motion-reduce:animate-none" style={{ color: cor.muted }} />
       </div>
     );
   }
@@ -209,10 +237,10 @@ export default function Leitor() {
     <div className="flex h-svh flex-col overflow-hidden" style={{ background: cor.bg, color: cor.fg }}>
       {/* barra superior */}
       <header className="flex items-center gap-3 px-4 py-3 text-sm" style={{ borderBottom: `1px solid ${cor.rule}` }}>
-        <button onClick={() => nav(`/projeto/${id}`)} className="flex items-center gap-1 opacity-70 hover:opacity-100" title="Voltar (Esc)">
+        <button type="button" onClick={() => nav(`/projeto/${id}`)} className="flex items-center gap-1 opacity-80 hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2" title="Voltar (Esc)" aria-label="Fechar leitor e voltar ao projeto">
           <X className="h-4 w-4" /> Fechar
         </button>
-        <button onClick={() => setTocAberto((v) => !v)} className="flex items-center gap-1 opacity-70 hover:opacity-100" title="Sumário">
+        <button ref={tocTriggerRef} type="button" onClick={() => tocAberto ? fecharSumario() : setTocAberto(true)} className="flex items-center gap-1 opacity-80 hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2" title="Sumário" aria-label={tocAberto ? "Fechar sumário" : "Abrir sumário"} aria-expanded={tocAberto} aria-controls="sumario-leitor">
           <List className="h-4 w-4" /> Sumário
         </button>
         <div className="mx-auto min-w-0 truncate text-center font-medium" style={{ fontFamily: "'Fraunces Variable', serif" }}>
@@ -226,6 +254,7 @@ export default function Leitor() {
             className="rounded-md border bg-transparent px-2 py-1 text-xs"
             style={{ borderColor: cor.rule, color: cor.fg }}
             title="Idioma"
+            aria-label="Idioma da edição"
           >
             {edicoes.map((e) => (
               <option key={e.id} value={e.id} style={{ color: "#111" }}>{e.idioma}{e.is_origem ? " ·orig" : ""}</option>
@@ -239,24 +268,28 @@ export default function Leitor() {
           className="rounded-md border bg-transparent px-2 py-1 text-xs"
           style={{ borderColor: cor.rule, color: cor.fg }}
           title="Fonte"
+          aria-label="Família tipográfica"
         >
           {FAMILIAS.map((f, i) => (
             <option key={f.nome} value={i} style={{ color: "#111" }}>{f.nome}</option>
           ))}
         </select>
         <div className="flex items-center gap-1">
-          <button onClick={() => setFonteIdx((i) => Math.max(0, i - 1))} className="rounded p-1 opacity-70 hover:opacity-100" title="Diminuir letra"><Minus className="h-4 w-4" /></button>
-          <span className="w-7 text-center text-xs tabular-nums opacity-70" title="Tamanho da letra">{fonte}</span>
-          <button onClick={() => setFonteIdx((i) => Math.min(FONTES.length - 1, i + 1))} className="rounded p-1 opacity-70 hover:opacity-100" title="Aumentar letra"><Plus className="h-4 w-4" /></button>
+          <button type="button" onClick={() => setFonteIdx((i) => Math.max(0, i - 1))} className="rounded p-1 opacity-80 hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2" title="Diminuir letra" aria-label="Diminuir tamanho da letra"><Minus className="h-4 w-4" /></button>
+          <span className="w-7 text-center text-xs tabular-nums opacity-80" title="Tamanho da letra" aria-live="polite">{fonte}</span>
+          <button type="button" onClick={() => setFonteIdx((i) => Math.min(FONTES.length - 1, i + 1))} className="rounded p-1 opacity-80 hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2" title="Aumentar letra" aria-label="Aumentar tamanho da letra"><Plus className="h-4 w-4" /></button>
         </div>
         <div className="flex items-center gap-1">
           {(["claro", "sepia", "escuro"] as Tema[]).map((t) => (
             <button
+              type="button"
               key={t}
               onClick={() => setTema(t)}
-              className={cn("h-5 w-5 rounded-full border transition", tema === t ? "ring-2 ring-offset-1" : "opacity-70")}
-              style={{ background: TEMAS[t].bg, borderColor: cor.rule, ...(tema === t ? { boxShadow: `0 0 0 2px ${cor.fg}` } : {}) }}
-              title={t}
+              className={cn("h-5 w-5 rounded-full border motion-safe:transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2", tema === t ? "outline outline-2 outline-offset-2" : "opacity-80 hover:opacity-100")}
+              style={{ background: TEMAS[t].bg, borderColor: cor.fg, outlineColor: cor.fg }}
+              title={NOMES_TEMA[t]}
+              aria-label={NOMES_TEMA[t]}
+              aria-pressed={tema === t}
             />
           ))}
         </div>
@@ -265,46 +298,53 @@ export default function Leitor() {
       {/* corpo: sumário + página */}
       <div className="relative flex min-h-0 flex-1">
         {/* Sumário lateral */}
-        <aside
-          className={cn(
-            "absolute inset-y-0 left-0 z-20 w-72 max-w-[80vw] overflow-y-auto px-4 py-4 transition-transform duration-300",
-            tocAberto ? "translate-x-0" : "-translate-x-full"
-          )}
-          style={{ background: cor.bg, borderRight: `1px solid ${cor.rule}` }}
-        >
-          <p className="mb-3 text-xs uppercase tracking-wide" style={{ color: cor.muted }}>Sumário · {caps.length} capítulos</p>
-          <ul className="space-y-1">
-            {caps.map((c, i) => (
-              <li key={c.id}>
-                <button
-                  onClick={() => irPara(i)}
-                  className={cn("w-full rounded-md px-2 py-1.5 text-left text-sm transition", i === capIdx ? "font-medium" : "opacity-75 hover:opacity-100")}
-                  style={i === capIdx ? { background: cor.rule } : {}}
-                >
-                  <span className="tabular-nums" style={{ color: cor.muted }}>{String(c.numero).padStart(2, "0")}</span>{" "}
-                  {c.titulo || `Capítulo ${c.numero}`}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </aside>
-        {tocAberto && <div className="absolute inset-0 z-10 bg-black/20" onClick={() => setTocAberto(false)} />}
+        {tocAberto && (
+          <>
+            <aside
+              id="sumario-leitor"
+              aria-label="Sumário"
+              className="absolute inset-y-0 left-0 z-20 w-72 overflow-y-auto px-4 py-4"
+              style={{ background: cor.bg, borderRight: `1px solid ${cor.rule}` }}
+            >
+              <p className="mb-3 text-xs uppercase tracking-wide" style={{ color: cor.muted }}>Sumário · {caps.length} capítulos</p>
+              <ul className="space-y-1">
+                {caps.map((c, i) => (
+                  <li key={c.id}>
+                    <button
+                      type="button"
+                      onClick={() => irPara(i)}
+                      className={cn("w-full rounded-md px-2 py-1.5 text-left text-sm motion-safe:transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2", i === capIdx ? "font-medium" : "opacity-80 hover:opacity-100")}
+                      style={i === capIdx ? { background: cor.fg, color: cor.bg } : {}}
+                      aria-current={i === capIdx ? "true" : undefined}
+                    >
+                      <span className="tabular-nums" style={{ color: i === capIdx ? cor.bg : cor.muted }}>{String(c.numero).padStart(2, "0")}</span>{" "}
+                      {c.titulo || `Capítulo ${c.numero}`}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </aside>
+            <button type="button" className="absolute inset-0 z-10 bg-black/20" onClick={fecharSumario} aria-label="Fechar sumário" />
+          </>
+        )}
 
         {/* setas */}
         <button
+          type="button"
           onClick={anterior}
           disabled={capIdx === 0 && pagina === 0}
-          className="z-10 hidden shrink-0 items-center px-3 opacity-40 transition hover:opacity-90 disabled:opacity-10 sm:flex"
+          className="z-10 hidden shrink-0 items-center px-3 opacity-60 motion-safe:transition-opacity hover:opacity-100 disabled:opacity-20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-4px] sm:flex"
           title="Anterior (←)"
+          aria-label="Página anterior"
         >
           <ChevronLeft className="h-8 w-8" />
         </button>
 
         {/* viewport de leitura */}
         <div className="relative min-w-0 flex-1">
-          <div ref={viewportRef} className="absolute inset-0 overflow-hidden px-6 py-8 sm:px-10">
+          <div ref={viewportRef} className="absolute inset-0 overflow-hidden px-10 py-8" aria-label="Texto do livro">
             {carregandoCap ? (
-              <div className="flex h-full items-center justify-center"><Loader2 className="h-5 w-5 animate-spin" style={{ color: cor.muted }} /></div>
+              <div className="flex h-full items-center justify-center"><Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" style={{ color: cor.muted }} /></div>
             ) : semConteudo ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-center" style={{ color: cor.muted }}>
                 <p>Ainda não há capítulos nesta edição.</p>
@@ -313,13 +353,12 @@ export default function Leitor() {
             ) : (
               <div
                 ref={colHostRef}
-                className="reader-prose h-full"
+                className="reader-prose h-full motion-safe:transition-transform motion-safe:duration-300 motion-reduce:transition-none"
                 style={{
                   columnWidth: colW > 0 ? colW : undefined,
                   columnGap: GAP,
                   columnFill: "auto",
                   transform: `translateX(-${pagina * (pageW + GAP)}px)`,
-                  transition: "transform 0.4s cubic-bezier(0.22, 1, 0.36, 1)",
                   fontFamily: familia,
                   fontSize: fonte,
                   lineHeight: 1.7,
@@ -343,10 +382,12 @@ export default function Leitor() {
         </div>
 
         <button
+          type="button"
           onClick={proxima}
           disabled={capIdx === caps.length - 1 && pagina >= totalPag - 1}
-          className="z-10 hidden shrink-0 items-center px-3 opacity-40 transition hover:opacity-90 disabled:opacity-10 sm:flex"
+          className="z-10 hidden shrink-0 items-center px-3 opacity-60 motion-safe:transition-opacity hover:opacity-100 disabled:opacity-20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-4px] sm:flex"
           title="Próxima (→)"
+          aria-label="Próxima página"
         >
           <ChevronRight className="h-8 w-8" />
         </button>
@@ -354,8 +395,8 @@ export default function Leitor() {
 
       {/* rodapé: progresso */}
       <footer className="px-4 py-2 text-xs" style={{ borderTop: `1px solid ${cor.rule}`, color: cor.muted }}>
-        <div className="mb-1.5 h-0.5 w-full overflow-hidden rounded-full" style={{ background: cor.rule }}>
-          <div className="h-full" style={{ width: `${progresso}%`, background: cor.fg, opacity: 0.5, transition: "width 0.4s ease" }} />
+        <div className="mb-1.5 h-0.5 w-full overflow-hidden rounded-full" style={{ background: cor.rule }} role="progressbar" aria-label="Progresso de leitura" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progresso)}>
+          <div className="h-full motion-safe:transition-[width] motion-safe:duration-300 motion-reduce:transition-none" style={{ width: `${progresso}%`, background: cor.fg, opacity: 0.6 }} />
         </div>
         <div className="flex items-center justify-between">
           <span className="truncate">{capAtual ? (capAtual.titulo || `Capítulo ${capAtual.numero}`) : ""}</span>

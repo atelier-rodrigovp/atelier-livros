@@ -22,7 +22,7 @@ import {
 import { ChevronDown } from "lucide-react";
 import { IDIOMAS, type Job, type Project } from "@/lib/types";
 import { displayProjectStatus, jobStatusBadgeEx } from "@/lib/status";
-import { resolveOperationalState, buildResolverInput, toneToVariant, escritaGovernaCartao, motivoEscritaIndisponivel, ROTULO_CLASSE_BLOQUEIO } from "@/lib/resolveOperationalState";
+import { resolveOperationalState, buildResolverInput, toneToVariant, escritaGovernaCartao, motivoEscritaIndisponivel, ROTULO_CLASSE_BLOQUEIO, type OperationalState } from "@/lib/resolveOperationalState";
 import { useWorkerStatus } from "@/hooks/useWorkerStatus";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -45,6 +45,7 @@ import {
   avaliarPrecondicoesFundacao,
   proximaAcaoAntesDaEscrita,
 } from "@/lib/precondicoesFundacaoV2";
+import { ProjetoOverview, type ProjetoOverviewActions } from "@/components/projeto/ProjetoOverview";
 
 interface Edition { id: string; idioma: string; status: string; is_origem: boolean; nota_review: number | null; }
 interface Artifact { id: string; edition_id: string | null; tipo: string; storage_path: string; url_publica: string | null; created_at?: string; meta?: any; }
@@ -520,6 +521,20 @@ export default function Projeto() {
   const sincronizadosProj = origem ? chapters[origem.id] ?? 0 : 0;
   const chapterRowsProj = Array.from({ length: sincronizadosProj }, (_, i) => ({ numero: i + 1, text_sha256: "synced", quality_status: "approved" }));
   const stProjeto = resolveOperationalState(buildResolverInput({ jobs, chapters: chapterRowsProj, totalCapitulos: Number(proj.total_capitulos ?? 0), workerOnline, producaoPausada: (proj.briefing as any)?.producao_pausada === true, producaoGlobalAtiva: producaoAtiva }));
+  const gatearEstadoEscrita = (estado: OperationalState): OperationalState => {
+    if (!motivoBloqueioEscritaV2) return estado;
+    const idsEscrita = new Set(["iniciar_escrita", "tentar_agora", "corrigir", "continuar"]);
+    return {
+      ...estado,
+      proxima_acao: proximaAcaoAntesDaEscrita(pendenciasEscritaV2),
+      botoes: estado.botoes.map((botao) =>
+        idsEscrita.has(botao.id)
+          ? { ...botao, habilitado: false, motivo_indisponivel: motivoBloqueioEscritaV2 }
+          : botao
+      ),
+    };
+  };
+  const estadoOverview = gatearEstadoEscrita(stProjeto);
   const sb = escritaGovernaCartao(stProjeto.situacao)
     ? { label: stProjeto.badge, variant: toneToVariant(stProjeto.tone), pulse: stProjeto.situacao === "executando" }
     : displayProjectStatus({
@@ -628,12 +643,22 @@ export default function Projeto() {
     );
   }
 
+  const acoesOverview: ProjetoOverviewActions = {
+    ver_diagnostico: () => setTab("engine"),
+    ver_edicao: () => setTab("edicoes"),
+    abrir_configuracoes: () => nav("/configuracoes"),
+    iniciar_escrita: () => setTab("escrita"),
+    tentar_agora: () => setTab("escrita"),
+    corrigir: () => setTab("escrita"),
+    continuar: () => setTab("escrita"),
+  };
+
   return (
     <div className="mx-auto max-w-5xl space-y-6">
       <Link to="/" className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
         <ArrowLeft className="h-4 w-4" /> Dashboard
       </Link>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
         <div>
           <h1 className="text-3xl font-semibold tracking-tight">{proj.titulo}</h1>
           <p className="mt-1 text-muted-foreground">
@@ -661,24 +686,25 @@ export default function Projeto() {
             )}
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <Badge variant={sb.variant}>
-            {sb.pulse && <span className="mr-1.5 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-current" />}
-            {sb.label}
-          </Badge>
-          {editions.some((e) => (chapters[e.id] ?? 0) > 0) && (
-            <Button variant="outline" size="sm" onClick={() => nav(`/projeto/${id}/ler`)}>
-              <BookOpen className="h-4 w-4" /> Ler
-            </Button>
-          )}
-          <Button variant="outline" size="sm" onClick={abrirEdicao}>
-            <Pencil className="h-4 w-4" /> Editar
-          </Button>
-          <Button variant="ghost" size="icon" className="text-destructive hover:text-destructive" title="Excluir projeto" onClick={() => setConfirmDel(true)}>
-            <Trash2 className="h-4 w-4" />
-          </Button>
-        </div>
       </div>
+
+      <ProjetoOverview
+        estado={estadoOverview}
+        status={sb}
+        prontidao={prontidao}
+        producao={(proj.briefing as any)?.producao_pausada === true
+          ? "Pausada neste projeto"
+          : !producaoAtiva
+            ? "Pausada globalmente"
+            : workerOnline ? "Disponível" : "Worker indisponível"}
+        autorizacao={proj.engine_mode === "v2" ? autorizacao?.titulo ?? "Desconhecida" : "Não exigida na V1"}
+        releaseCertificado={releaseCertificado}
+        podeLer={editions.some((e) => (chapters[e.id] ?? 0) > 0)}
+        acoes={acoesOverview}
+        onLer={() => nav(`/projeto/${id}/ler`)}
+        onEditar={abrirEdicao}
+        onExcluir={() => setConfirmDel(true)}
+      />
 
       {proj.serie && serieTotal > 0 && (() => {
         const jv = jobMaisRecente(jobs, "criar_volumes");
@@ -741,15 +767,15 @@ export default function Projeto() {
       })()}
 
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className="flex-wrap">
-          <TabsTrigger value="fundacao">Fundação</TabsTrigger>
-          <TabsTrigger value="escrita">Escrita</TabsTrigger>
-          <TabsTrigger value="edicoes">Edições</TabsTrigger>
-          <TabsTrigger value="capas">Capas</TabsTrigger>
-          <TabsTrigger value="epubs">EPUBs</TabsTrigger>
-          <TabsTrigger value="publicacao">Publicação</TabsTrigger>
-          <TabsTrigger value="editorial">Editorial</TabsTrigger>
-          <TabsTrigger value="engine">Engine</TabsTrigger>
+        <TabsList className="h-auto w-full justify-start gap-0 rounded-none border-b bg-transparent p-0">
+          <TabsTrigger className="rounded-none border-b-2 border-transparent px-3 data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none" value="fundacao">Fundação</TabsTrigger>
+          <TabsTrigger className="rounded-none border-b-2 border-transparent px-3 data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none" value="escrita">Escrita</TabsTrigger>
+          <TabsTrigger className="rounded-none border-b-2 border-transparent px-3 data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none" value="edicoes">Edições</TabsTrigger>
+          <TabsTrigger className="rounded-none border-b-2 border-transparent px-3 data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none" value="capas">Capas</TabsTrigger>
+          <TabsTrigger className="rounded-none border-b-2 border-transparent px-3 data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none" value="epubs">EPUBs</TabsTrigger>
+          <TabsTrigger className="rounded-none border-b-2 border-transparent px-3 data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none" value="publicacao">Publicação</TabsTrigger>
+          <TabsTrigger className="rounded-none border-b-2 border-transparent px-3 data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none" value="editorial">Editorial</TabsTrigger>
+          <TabsTrigger className="rounded-none border-b-2 border-transparent px-3 data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none" value="engine">Engine</TabsTrigger>
         </TabsList>
 
         {/* FUNDAÇÃO */}
@@ -1022,18 +1048,7 @@ export default function Projeto() {
                 // chapters sincronizados são aprovados+hash (o worker só sincroniza aprovados).
                 const chapterRows = Array.from({ length: sincronizados }, (_, i) => ({ numero: i + 1, text_sha256: "synced", quality_status: "approved" }));
                 const st = resolveOperationalState(buildResolverInput({ jobs, chapters: chapterRows, totalCapitulos: Number(proj.total_capitulos ?? total), workerOnline, producaoPausada: (proj.briefing as any)?.producao_pausada === true, producaoGlobalAtiva: producaoAtiva }));
-                const idsEscrita = new Set(["iniciar_escrita", "tentar_agora", "corrigir", "continuar"]);
-                const stInterface = motivoBloqueioEscritaV2
-                  ? {
-                      ...st,
-                      proxima_acao: proximaAcaoAntesDaEscrita(pendenciasEscritaV2),
-                      botoes: st.botoes.map((botao) =>
-                        idsEscrita.has(botao.id)
-                          ? { ...botao, habilitado: false, motivo_indisponivel: motivoBloqueioEscritaV2 }
-                          : botao
-                      ),
-                    }
-                  : st;
+                const stInterface = gatearEstadoEscrita(st);
                 // Nota oficial = avaliação independente (nota_review). Auto-nota da
                 // escrita fica separada e rotulada como provisória.
                 const notaOficial = origem?.nota_review != null ? Number(origem.nota_review) : null;
