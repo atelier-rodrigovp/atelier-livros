@@ -265,6 +265,16 @@ export async function setProgress(jobId: string, progresso: Record<string, unkno
   );
   if (error) console.warn(`[progresso ${jobId}] não gravado: ${String(error.message ?? error).slice(0, 200)}`);
 }
+
+/** Converte uma falha assíncrona do tick em estado observável, nunca em rejeição órfã. */
+export async function settleProgressPollTick(tick: () => Promise<void>): Promise<unknown | null> {
+  try {
+    await tick();
+    return null;
+  } catch (error: unknown) {
+    return error;
+  }
+}
 // Telemetria por projeto (tokens/tempo por agente + throughput), schema-free: uma
 // linha `jobs` tipo='telemetria', status='paused' (nunca reivindicada pelo picker).
 // O painel de observabilidade lê daqui. Best-effort: nunca derruba o job de escrita.
@@ -1112,7 +1122,10 @@ async function escreverLivro(job: JobOf<"escrever_livro">, hb?: Heartbeat) {
   // Poller de progresso (verdade do disco) enquanto o runner roda. Além dos
   // contadores, torna DURÁVEL cada capítulo aprovado em ~20s (sync incremental).
   let sincronizando = false;
-  const poll = setInterval(async () => {
+  let pollError: unknown | null = null;
+  let pollInFlight: Promise<void> | null = null;
+  let poll: ReturnType<typeof setInterval>;
+  const tickProgress = async () => {
     const st = await readState(dir);
     const caps = await chaptersOnDisk(path.join(dir, "manuscrito"), piso);
     await setProgress(job.id, {
@@ -1133,7 +1146,19 @@ async function escreverLivro(job: JobOf<"escrever_livro">, hb?: Heartbeat) {
       finally { sincronizando = false; }
     }
     await hb?.({ fase: st?.fase_atual, caps: caps.length });
-  }, 20_000);
+  };
+  const scheduleProgressTick = () => {
+    if (pollInFlight || pollError) return;
+    pollInFlight = settleProgressPollTick(tickProgress)
+      .then((error) => {
+        if (error) {
+          pollError = error;
+          clearInterval(poll);
+        }
+      })
+      .finally(() => { pollInFlight = null; });
+  };
+  poll = setInterval(scheduleProgressTick, 20_000);
 
   const args = [
     RUNNER_PATH,
@@ -1173,6 +1198,13 @@ async function escreverLivro(job: JobOf<"escrever_livro">, hb?: Heartbeat) {
     r = await run(PY_BIN, args, { cwd: dir });
   } finally {
     clearInterval(poll);
+    await pollInFlight;
+  }
+  if (pollError) {
+    throw new InfrastructureRetryError(
+      "progress-poller",
+      `Poller de progresso falhou: ${errorMessage(pollError)}`,
+    );
   }
   // Diagnóstico SEMPRE visível: rc + tail do stderr em TODO retorno do runner,
   // inclusive nos caminhos de limite/interrupção (que antes descartavam a causa —

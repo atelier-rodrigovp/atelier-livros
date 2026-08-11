@@ -31,7 +31,7 @@ vi.mock("../supabase.js", () => ({
   },
 }));
 
-import { setProgress } from "../jobs.js";
+import { setProgress, settleProgressPollTick } from "../jobs.js";
 
 describe("setProgress read-before-write", () => {
   beforeEach(() => {
@@ -74,5 +74,14 @@ describe("setProgress read-before-write", () => {
 
     expect(mocks.read).toHaveBeenCalledTimes(3);
     expect(mocks.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("progress poller rejection boundary", () => {
+  it("captures a rejected tick instead of leaving an unhandled rejection", async () => {
+    const failure = new Error("progress SELECT exhausted retries");
+
+    await expect(settleProgressPollTick(async () => { throw failure; })).resolves.toBe(failure);
+    await expect(settleProgressPollTick(async () => {})).resolves.toBeNull();
   });
 });
