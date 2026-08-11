@@ -215,7 +215,9 @@ export async function executarSmoke(
 
   if (passos.some((passo) => passo.exit_code !== 0)) {
     // Nenhum input novo e gravado quando a rodada falha.
-    throw new Error(`smoke reprovado: ${passos.filter((passo) => passo.exit_code !== 0).map((passo) => passo.nome).join(", ")}`);
+    const falhas = passos.filter((passo) => passo.exit_code !== 0);
+    const diagnosticos = falhas.map((passo) => `${passo.nome}=[${passo.saida}]`).join("; ");
+    throw new Error(`smoke reprovado: ${falhas.map((passo) => passo.nome).join(", ")}; diagnosticos sanitizados: ${diagnosticos}`);
   }
 
   const payload = {

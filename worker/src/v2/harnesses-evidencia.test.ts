@@ -186,6 +186,35 @@ describe("smoke-provedor endurecido", () => {
     )).rejects.toThrow(/timeout classificado/);
     await expect(readFile(saida, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("relata codigo de falha sanitizado sem expor a mensagem do provedor", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "atelier-smoke-"));
+    const saida = path.join(dir, "entrada.json");
+    const provedor = new ProvedorRoteirizado();
+    provedor.chamar = async (chamada) => {
+      provedor.chamadas.push(chamada);
+      if (provedor.chamadas.length === 1) {
+        throw new ErroProvedor("PROVEDOR_FALHOU", "segredo-nao-deve-aparecer");
+      }
+      if (provedor.chamadas.length === 2) throw new ErroProvedor("PROVEDOR_TIMEOUT", "timeout esperado");
+      throw new ErroProvedor("PROVEDOR_FALHOU", "modelo recusado");
+    };
+    let mensagem = "";
+    try {
+      await executarSmoke(
+        { confirmar: true, saida, cwd: DIR_WORKER, claudeBin: "mock", modelo: "claude-sonnet-5", projectRef: "projeto" },
+        () => provedor,
+        () => {}
+      );
+    } catch (erro) {
+      mensagem = String(erro);
+    }
+    expect(mensagem).toContain("Error:PROVEDOR_FALHOU");
+    expect(mensagem).toContain("schema minimo valido");
+    expect(mensagem).not.toContain("segredo-nao-deve-aparecer");
+    expect(provedor.chamadas).toHaveLength(3);
+    await expect(readFile(saida, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });
 
 describe("prova read-only dos papeis", () => {
