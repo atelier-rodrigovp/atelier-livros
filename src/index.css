@@ -61,9 +61,34 @@
     @apply bg-background text-foreground antialiased;
     font-feature-settings: "ss01", "cv01";
   }
+  ::selection {
+    background: hsl(var(--primary) / 0.2);
+    color: hsl(var(--foreground));
+  }
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
+  }
+  :where(input, textarea, [contenteditable="true"]) {
+    caret-color: hsl(var(--primary));
+  }
   h1, h2, h3, h4 {
     @apply font-serif;
     font-optical-sizing: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:focus-within {
+    scroll-behavior: auto;
+  }
+  :where(a, button, input, select, textarea, [role="button"], [role="tab"], .reader-prose) {
+    transition-duration: 0ms !important;
+  }
+  .animate-spin,
+  .animate-pulse,
+  .animate-fade-in {
+    animation: none !important;
   }
 }
 

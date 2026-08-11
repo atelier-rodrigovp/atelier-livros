@@ -1,7 +1,7 @@
 // Laboratório de skills (Engine V2, F7): roda os canários (laboratorio_v2) e
 // mostra o relatório automático (métricas × skill, regressões e confusão).
 import { useCallback, useEffect, useState } from "react";
-import { FlaskConical, Loader2, Play, RotateCw } from "lucide-react";
+import { FlaskConical, Info, Loader2, Play, RotateCw } from "lucide-react";
 import { toast } from "sonner";
 import { supabase, enqueueJob } from "@/lib/supabase";
 import type { Job } from "@/lib/types";
@@ -290,7 +290,7 @@ export default function Laboratorio() {
     setExecutando(true);
     try {
       await enqueueJob("laboratorio_v2", {});
-      toast.success("Canários enfileirados — o worker executa em seguida.");
+      toast.success("Regressão técnica enfileirada — o worker executa em seguida.");
       await carregar();
     } catch (e) {
       toast.error((e as Error).message);
@@ -311,14 +311,25 @@ export default function Laboratorio() {
         <div>
           <h1 className="text-3xl font-semibold tracking-tight">Laboratório</h1>
           <p className="mt-1 text-muted-foreground">
-            Canários das skills V2: métricas por voz, regressões e julgamento cego automático.
+            Regressão técnica da Engine V2, separada do fluxo editorial normal.
           </p>
         </div>
         <Button onClick={executar} disabled={executando || emAndamento}>
           {executando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-          Executar canários
+          Executar regressão
         </Button>
       </div>
+
+      <aside className="flex gap-3 rounded-lg border bg-muted/30 px-4 py-3" aria-label="Escopo do laboratório">
+        <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden />
+        <div className="space-y-1 text-sm">
+          <p className="font-medium">Ferramenta técnica, não etapa de escrita</p>
+          <p className="text-muted-foreground">
+            Compara contratos, métricas e regressões em execuções isoladas. Um resultado verde
+            não autoriza projeto, não comprova produção e não substitui o gate de release.
+          </p>
+        </div>
+      </aside>
 
       {erro ? (
         <div className="space-y-3">
@@ -337,7 +348,7 @@ export default function Laboratorio() {
           <p className="text-muted-foreground">Nenhuma execução do laboratório ainda.</p>
           <Button size="sm" onClick={executar} disabled={executando}>
             {executando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-            Executar canários
+            Executar primeira regressão
           </Button>
         </div>
       ) : (

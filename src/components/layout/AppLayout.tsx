@@ -38,7 +38,11 @@ const nav = [
 function WorkerIndicator() {
   const { online } = useWorkerStatus();
   return (
-    <div className="flex items-center gap-2 text-xs text-muted-foreground">
+    <div
+      className="flex items-center gap-2 text-xs text-muted-foreground"
+      role="status"
+      aria-live="polite"
+    >
       <span
         className={cn(
           "inline-block h-2 w-2 rounded-full",
@@ -57,12 +61,18 @@ export default function AppLayout() {
 
   return (
     <div className="grid min-h-svh grid-cols-1 md:grid-cols-[16rem_1fr]">
-      <aside className="hidden border-r bg-card/40 md:flex md:flex-col">
+      <a
+        href="#conteudo-principal"
+        className="sr-only z-50 rounded-md bg-background px-4 py-2 text-sm font-medium shadow-md focus:not-sr-only focus:fixed focus:left-4 focus:top-4"
+      >
+        Ir para o conteúdo
+      </a>
+      <aside className="hidden border-r bg-card/40 md:flex md:flex-col" aria-label="Navegação principal">
         <div className="flex h-16 items-center gap-2 border-b px-6">
           <BookMarked className="h-5 w-5 text-primary" />
           <span className="font-serif text-lg font-semibold">Atelier</span>
         </div>
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-1 p-3" aria-label="Áreas do Atelier">
           {nav.map((item) => (
             <NavLink
               key={item.to}
@@ -113,7 +123,7 @@ export default function AppLayout() {
             </DropdownMenu>
           </div>
         </header>
-        <main className="flex-1 px-4 py-6 md:px-8 md:py-8">
+        <main id="conteudo-principal" className="flex-1 px-4 py-6 md:px-8 md:py-8">
           <Outlet />
         </main>
       </div>

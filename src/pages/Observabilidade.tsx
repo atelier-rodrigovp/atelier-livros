@@ -227,6 +227,12 @@ export default function Observabilidade() {
     return g;
   }, [rows]);
 
+  const acoesOperacionais = [
+    global.hardFail > 0 ? `${global.hardFail} falha(s) por limite de saída: inspecione os runs afetados antes de aumentar concorrência.` : null,
+    global.semRc > 0 ? `${global.semRc} chamada(s) sem código de retorno: confira encerramentos abruptos no log do worker.` : null,
+    global.pausas > 0 ? `${global.pausas} pausa(s) por falso limite: compare o progresso do runner com o estado persistido.` : null,
+  ].filter((acao): acao is string => Boolean(acao));
+
   return (
     <div className="mx-auto max-w-6xl space-y-8">
       <div>
@@ -237,6 +243,32 @@ export default function Observabilidade() {
       </div>
 
       {!carregando && <ProducaoAgora vivos={vivos} />}
+
+      {!carregando && rows.length > 0 && (
+        <section className="rounded-lg border bg-card px-4 py-3" aria-labelledby="prioridade-operacional">
+          <div className="flex items-start gap-3">
+            {acoesOperacionais.length > 0 ? (
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden />
+            ) : (
+              <Activity className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
+            )}
+            <div>
+              <h2 id="prioridade-operacional" className="font-sans text-sm font-semibold">
+                Prioridade operacional
+              </h2>
+              {acoesOperacionais.length > 0 ? (
+                <ul className="mt-1 list-disc space-y-1 pl-4 text-sm text-muted-foreground">
+                  {acoesOperacionais.map((acao) => <li key={acao}>{acao}</li>)}
+                </ul>
+              ) : (
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Nenhuma falha acionável aparece no histórico agregado. Continue acompanhando a produção atual.
+                </p>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       {carregando ? (
         <p className="text-muted-foreground">Carregando telemetria…</p>
