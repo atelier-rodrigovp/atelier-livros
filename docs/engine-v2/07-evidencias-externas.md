@@ -55,8 +55,26 @@ Só pelo harness:
 
 ```bash
 cd worker
-npx tsx scripts/gerar-evidencia.ts --tipo migracoes_remotas --project-id <id> --executor <ref>
+npx tsx scripts/gerar-evidencia.ts --entrada <arquivo-factual.json>
 ```
+
+`--entrada` é a única interface da CLI. O arquivo não é um formulário de
+aprovação: ele precisa ter sido emitido pelo harness autorizado para aquele
+tipo e carregar `proveniencia` no schema `evidencia-externa-input/v1`. O
+consumidor confere produtor, UUID da execução, horário (máximo de seis horas),
+HEAD exato e `input_sha256` canônico de todo o payload. Alterar um passo,
+artefato, estado remoto ou ledger depois da execução invalida o digest.
+
+Os produtores atualmente autorizados são fechados por tipo:
+
+| tipo | produtor factual |
+|---|---|
+| `integracao_real` | `worker/scripts/v2-materializar-documentos.ts` |
+| `provedor_real` | `worker/scripts/smoke-provedor.ts` |
+| `papeis_reais` | `worker/scripts/v2-provar-papeis-reais.ts` |
+
+Tipos sem produtor implementado permanecem não comprovados. Um JSON manual,
+mesmo bem formado, não ganha proveniência verificável.
 
 O gerador (`worker/src/v2/gerador-evidencia.ts`):
 
@@ -66,6 +84,9 @@ O gerador (`worker/src/v2/gerador-evidencia.ts`):
 - sanitiza os logs (JWT, chave, URL do Supabase, e-mail);
 - calcula hash e bytes do que foi **realmente baixado**;
 - aborta no primeiro passo com código diferente de zero, **sem escrever arquivo**;
+- invalida a evidência verde anterior assim que uma nova tentativa daquele tipo
+  começa; tentativa atual reprovada nunca deixa o verde antigo sobreviver;
+- valida a evidência construída com a mesma régua do leitor antes do `rename`;
 - grava de forma atômica (tmp + rename).
 
 **Não existe parâmetro que declare "aprovado".** O resultado é derivado dos
@@ -79,5 +100,20 @@ item — ver `worker/src/v2/gerador-evidencia.test.ts`.
 | `integracao_real.json` | interface → worker → Storage, download e hash conferidos | `INTEGRACAO_REAL_APROVADA` |
 | `ui_autenticada.json` | sessão autenticada abre e baixa os documentos V2 | `UI_AUTENTICADA_APROVADA` |
 | `provedor_real.json` | smoke do provedor, **sem escrita literária** | `PROVEDOR_REAL_APROVADO` |
+| `papeis_reais.json` | 11 runs owner-scoped, atuais e vinculados ao HEAD, incluindo a cascata | `PAPEIS_REAIS_COMPROVADOS` |
+
+## Storage técnico não é UI autenticada
+
+O materializador prova somente a integração técnica feita com a credencial do
+worker: projeto e estado owner-scoped, staging, publicação, download por URL
+assinada e hash dos bytes. Antes de publicar ele tira snapshot dos destinos; se
+qualquer objeto falhar, restaura os já alterados. O índice é publicado por
+último e o staging é temporário.
+
+Isso **não** prova login da interface nem RLS sob a sessão do usuário. Essa
+garantia pertence exclusivamente a `ui_autenticada.json` e continua vermelha
+até existir um harness próprio. Da mesma forma, `integracao_real` não apresenta
+listas hardcoded como introspecção: apenas `migracoes_remotas` pode certificar o
+schema, a partir de observação real completa.
 
 Ausente = `NÃO COMPROVADO`. Não é zero, não é sucesso, não certifica nada.

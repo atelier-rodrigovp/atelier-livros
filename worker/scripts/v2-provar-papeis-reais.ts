@@ -1,347 +1,320 @@
-// Prova externa dos 11 papéis e da cascata real da Engine V2.
+// Prova factual dos 11 papeis a partir de runs JA EXISTENTES no ledger.
+// Este script nunca executa papel (inclusive escritor), nunca chama provedor e
+// nunca grava banco. Sem --confirmar, faz somente o preflight local.
 //
-// Este runner NÃO escreve prosa, capítulo, review, spec, memória nem estado.
-// Ele usa um capítulo já existente como amostra somente leitura e permite ao
-// executor normal de papéis gravar apenas o ledger `engine_runs` no projeto
-// exclusivo de prova. A saída é uma entrada factual para gerar-evidencia.ts.
-//
-// Uso (em worker/):
-//   npx tsx scripts/v2-provar-papeis-reais.ts --confirmar
-
-// O --confirmar não autoriza canário: confirma somente as cinco chamadas de
-// julgamento/extração abaixo, todas incapazes de produzir ou persistir prosa.
+// Um produtor separado deve ter criado exatamente uma tentativa bem-sucedida
+// por papel com o contrato de payload descrito por fingerprintProva().
 
 import "dotenv/config";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { aplicarDelta, precisaEscalar, validarDelta } from "../src/v2/cascata.js";
-import { compilarPacote, type PacoteCompilado, type SecaoContexto } from "../src/v2/compilador.js";
-import { conferirConformidade, medirConformidade, resumoConformidade, validarParecerConformidade } from "../src/v2/conformidade.js";
-import { carregarContrato, MAPA_SKILL_V1_V2 } from "../src/v2/contrato.js";
-import type { ExecucoesReaisEvidencia, RunRealEvidencia } from "../src/v2/evidencia-externa.js";
-import { capturarHead } from "../src/v2/execucao.js";
-import { Gravador } from "../src/v2/gravador.js";
-import { decidirIdioma, medirIdioma, resumoIdioma, validarParecerIdioma } from "../src/v2/idioma.js";
-import { derivarMemoriaDaProsa, validarExtracaoProsa } from "../src/v2/memoria-prosa.js";
-import { executarPapel } from "../src/v2/papeis.js";
-import { SupabasePersistencia } from "../src/v2/persistencia.js";
-import { ProvedorClaudeCli } from "../src/v2/provedor.js";
-import {
-  conferirParecer,
-  exigirDisposicaoCompleta,
-  hidratarOcorrenciasCitadas,
-  normalizarParecerBruto,
-  validarParecer,
-} from "../src/v2/revisor.js";
-import { medirSinais, resumoSinais } from "../src/v2/sinais.js";
-import {
-  tarefaConformidade,
-  tarefaDecisaoCascata,
-  tarefaExtratorMemoria,
-  tarefaIdioma,
-  tarefaRevisor,
-} from "../src/v2/tarefas.js";
-import { PAPEIS_ENGINE_V2, type Papel, type Parecer, type SceneSpec } from "../src/v2/tipos.js";
-import { mapaModelosDoAmbiente } from "../src/v2/config.js";
-import { OWNER, sb } from "../src/supabase.js";
+import { criarProvenienciaEntrada } from "../src/v2/evidencia-externa.js";
+import { capturarHead, worktreeLimpa } from "../src/v2/execucao.js";
+import { invalidarEvidenciaAnterior } from "../src/v2/gerador-evidencia.js";
+import { PAPEIS_ENGINE_V2, type Papel } from "../src/v2/tipos.js";
 
-const PROJETO_PROVA = "8ba4cd11-7514-4f42-aeb1-c6f8544483a5";
-const PROJETO_FONTE = "5ac9d614-1d1c-4fbd-8376-a731d1945ac6";
-const CAPITULO_FONTE = 3;
-
-const AQUI = path.dirname(fileURLToPath(import.meta.url));
-const DIR_WORKER = path.resolve(AQUI, "..");
+const ARQUIVO = fileURLToPath(import.meta.url);
+const DIR_WORKER = path.resolve(path.dirname(ARQUIVO), "..");
 const RAIZ = path.resolve(DIR_WORKER, "..");
+const IDADE_MAXIMA_MS = 6 * 60 * 60 * 1000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-interface ProjetoFonte {
-  id: string;
-  skill_escrita: string | null;
-  idioma_origem: string | null;
+export interface OpcoesProvaPapeis {
+  confirmar: boolean;
+  projeto: string;
+  alvo: string;
+  saida: string;
+  cwd: string;
+  agora: string;
 }
 
-interface RunBanco {
+interface PayloadRunProva {
+  finalidade?: unknown;
+  head_commit?: unknown;
+  proof_fingerprint?: unknown;
+  gatilho?: unknown;
+  veredito_triagem?: unknown;
+  veredito_consolidado?: unknown;
+}
+
+export interface RunBancoProva {
   id: string;
   project_id: string;
   papel: Papel;
   alvo: string;
-  status: "ok";
+  status: string;
   model_provider: string;
   model_name: string;
   parent_run_id: string | null;
+  input_bundle_hash: string;
   output_hash: string;
+  attempt: number;
+  payload: PayloadRunProva;
   started_at: string;
-  finished_at: string;
+  finished_at: string | null;
 }
 
-function extrairJson(texto: string): unknown {
-  const cercado = texto.match(/```(?:json)?\s*([\s\S]*?)```/);
-  return JSON.parse((cercado ? cercado[1] : texto).trim());
+interface ClienteTabela {
+  select(colunas: string): ClienteTabela;
+  eq(coluna: string, valor: unknown): ClienteTabela;
+  gte(coluna: string, valor: string): ClienteTabela;
+  order(coluna: string, opcoes: { ascending: boolean }): Promise<{ data: unknown; error: { message: string } | null }>;
 }
 
-function hashTexto(texto: string): string {
-  return createHash("sha256").update(texto, "utf8").digest("hex");
+export interface ClienteSupabaseProva {
+  from(tabela: string): ClienteTabela;
 }
 
-function exigirPacote(resultado: ReturnType<typeof compilarPacote>, papel: Papel): PacoteCompilado {
-  if (!resultado.ok || !resultado.pacote) {
-    throw new Error(`${papel}: compilação bloqueada: ${JSON.stringify(resultado.bloqueios)}`);
-  }
-  return resultado.pacote;
+function argumento(argv: string[], nome: string): string | undefined {
+  const indice = argv.indexOf(nome);
+  return indice >= 0 ? argv[indice + 1] : undefined;
 }
 
-function conferirRunReal(row: RunBanco): RunRealEvidencia {
-  if (row.status !== "ok") throw new Error(`${row.papel}: run ${row.id} não terminou ok`);
-  const provedor = row.model_provider.toLowerCase();
-  if (!provedor.includes("claude") || provedor.includes("mock") || provedor.includes("fixture")) {
-    throw new Error(`${row.papel}: provedor não é real (${row.model_provider})`);
-  }
-  if (!row.finished_at) throw new Error(`${row.papel}: run ${row.id} sem finished_at`);
+export function lerOpcoesProvaPapeis(argv: string[], cwd = process.cwd(), agora = new Date().toISOString()): OpcoesProvaPapeis {
   return {
-    papel: row.papel,
-    run_id: row.id,
-    project_id: row.project_id,
-    alvo: row.alvo,
-    status: "ok",
-    model_provider: row.model_provider,
-    model_name: row.model_name,
-    parent_run_id: row.parent_run_id,
-    output_hash: row.output_hash,
-    started_at: row.started_at,
-    finished_at: row.finished_at,
+    confirmar: argv.includes("--confirmar"),
+    projeto: argumento(argv, "--projeto")?.trim() ?? "",
+    alvo: argumento(argv, "--alvo")?.trim() ?? "",
+    saida: argumento(argv, "--saida")?.trim() ?? "",
+    cwd: path.resolve(cwd),
+    agora,
   };
 }
 
-async function lerRun(id: string): Promise<RunRealEvidencia> {
-  const { data, error } = await sb
-    .from("engine_runs")
-    .select("id,project_id,papel,alvo,status,model_provider,model_name,parent_run_id,output_hash,started_at,finished_at")
-    .eq("id", id)
-    .eq("owner", OWNER)
-    .single();
-  if (error || !data) throw new Error(`engine_runs ${id}: ${error?.message ?? "ausente"}`);
-  return conferirRunReal(data as RunBanco);
+export function fingerprintProva(projeto: string, alvo: string, head: string): string {
+  return createHash("sha256").update(JSON.stringify({ alvo, head, projeto }), "utf8").digest("hex");
 }
 
-async function ultimoRunReal(papel: Papel): Promise<RunRealEvidencia> {
-  const { data, error } = await sb
+export function validarPreflightLocal(opcoes: OpcoesProvaPapeis, head: string): string[] {
+  const erros: string[] = [];
+  if (opcoes.cwd !== DIR_WORKER) erros.push(`cwd deve ser ${DIR_WORKER}`);
+  if (!UUID.test(opcoes.projeto)) erros.push("--projeto UUID e obrigatorio");
+  if (!/^[0-9a-f]{40}$/.test(head)) erros.push("HEAD completo e obrigatorio");
+  if (opcoes.alvo !== `role-proof:${head}`) erros.push("--alvo deve ser exatamente role-proof:<HEAD atual>");
+  if (!opcoes.saida) erros.push("--saida e obrigatorio");
+  if (!Number.isFinite(Date.parse(opcoes.agora))) erros.push("relogio local invalido");
+  return erros;
+}
+
+function conferirRun(
+  run: RunBancoProva,
+  opcoes: OpcoesProvaPapeis,
+  head: string,
+  fingerprint: string
+): string[] {
+  const erros: string[] = [];
+  if (!UUID.test(run.id)) erros.push(`${run.papel}: run id invalido`);
+  if (run.project_id !== opcoes.projeto) erros.push(`${run.papel}: projeto divergente`);
+  if (run.alvo !== opcoes.alvo) erros.push(`${run.papel}: alvo divergente`);
+  if (run.status !== "ok" || !run.finished_at) erros.push(`${run.papel}: run nao concluido em ok`);
+  if (run.attempt !== 1) erros.push(`${run.papel}: tentativa ${run.attempt}; exigida exatamente 1`);
+  if (run.payload?.finalidade !== "prova_papeis_reais_sem_escrita") erros.push(`${run.papel}: finalidade nao vinculada a prova`);
+  if (run.payload?.head_commit !== head) erros.push(`${run.papel}: payload nao vinculado ao HEAD`);
+  if (run.payload?.proof_fingerprint !== fingerprint) erros.push(`${run.papel}: fingerprint divergente`);
+  if (!/^[0-9a-f]{64}$/i.test(run.input_bundle_hash ?? "")) erros.push(`${run.papel}: input_bundle_hash invalido`);
+  if (!/^[0-9a-f]{64}$/i.test(run.output_hash ?? "")) erros.push(`${run.papel}: output_hash invalido`);
+  const provedor = run.model_provider?.toLowerCase() ?? "";
+  if (!provedor.includes("claude") || /mock|fixture/.test(provedor)) erros.push(`${run.papel}: provedor nao real`);
+  if (!/^claude-/i.test(run.model_name ?? "") || /mock|fixture/i.test(run.model_name ?? "")) erros.push(`${run.papel}: modelo nao real/pinado`);
+  const inicio = Date.parse(run.started_at);
+  const fim = Date.parse(run.finished_at ?? "");
+  const agora = Date.parse(opcoes.agora);
+  if (!Number.isFinite(inicio) || !Number.isFinite(fim) || fim < inicio) erros.push(`${run.papel}: timestamps invalidos`);
+  if (agora - fim > IDADE_MAXIMA_MS || fim > agora + 60_000) erros.push(`${run.papel}: run fora da janela de 6h`);
+  return erros;
+}
+
+export function validarOnzeRuns(
+  runs: RunBancoProva[],
+  opcoes: OpcoesProvaPapeis,
+  head: string
+): { runs: RunBancoProva[]; triagem: RunBancoProva; decisao: RunBancoProva } {
+  const fingerprint = fingerprintProva(opcoes.projeto, opcoes.alvo, head);
+  const erros: string[] = [];
+  const agrupados = new Map<Papel, RunBancoProva[]>();
+  for (const run of runs) {
+    if (!PAPEIS_ENGINE_V2.includes(run.papel)) {
+      erros.push(`papel inesperado: ${String(run.papel)}`);
+      continue;
+    }
+    agrupados.set(run.papel, [...(agrupados.get(run.papel) ?? []), run]);
+    erros.push(...conferirRun(run, opcoes, head, fingerprint));
+  }
+  for (const papel of PAPEIS_ENGINE_V2) {
+    const quantidade = agrupados.get(papel)?.length ?? 0;
+    if (quantidade !== 1) erros.push(`${papel}: esperada 1 execucao, observadas ${quantidade}`);
+  }
+  if (runs.length !== PAPEIS_ENGINE_V2.length) erros.push(`esperados 11 runs, observados ${runs.length}`);
+  const triagem = agrupados.get("revisor_literario")?.[0];
+  const decisao = agrupados.get("revisor_decisao")?.[0];
+  if (triagem && decisao && decisao.parent_run_id !== triagem.id) erros.push("cascata sem parent_run_id triagem->decisao");
+  if (triagem && (typeof triagem.payload.veredito_triagem !== "string" || !triagem.payload.veredito_triagem.trim())) {
+    erros.push("cascata sem veredito_triagem observado no payload");
+  }
+  if (decisao && (typeof decisao.payload.gatilho !== "string" || !decisao.payload.gatilho.trim())) {
+    erros.push("cascata sem gatilho observado no payload");
+  }
+  if (decisao && (typeof decisao.payload.veredito_consolidado !== "string" || !decisao.payload.veredito_consolidado.trim())) {
+    erros.push("cascata sem veredito_consolidado observado no payload");
+  }
+  if (erros.length || !triagem || !decisao) throw new Error(`ledger nao prova 11 papeis: ${erros.join("; ")}`);
+  return { runs, triagem, decisao };
+}
+
+function jsonCanonico(valor: unknown): string {
+  if (valor === null || typeof valor !== "object") return JSON.stringify(valor);
+  if (Array.isArray(valor)) return `[${valor.map(jsonCanonico).join(",")}]`;
+  const objeto = valor as Record<string, unknown>;
+  return `{${Object.keys(objeto).sort().map((chave) => `${JSON.stringify(chave)}:${jsonCanonico(objeto[chave])}`).join(",")}}`;
+}
+
+function assinaturaLedger(runs: RunBancoProva[]): string {
+  const todosOsCamposSelecionados = [...runs].sort((a, b) => a.id.localeCompare(b.id));
+  return createHash("sha256").update(jsonCanonico(todosOsCamposSelecionados), "utf8").digest("hex");
+}
+
+async function consultarLedger(
+  cliente: ClienteSupabaseProva,
+  owner: string,
+  opcoes: OpcoesProvaPapeis
+): Promise<RunBancoProva[]> {
+  const corte = new Date(Date.parse(opcoes.agora) - IDADE_MAXIMA_MS).toISOString();
+  const { data, error } = await cliente
     .from("engine_runs")
-    .select("id,project_id,papel,alvo,status,model_provider,model_name,parent_run_id,output_hash,started_at,finished_at")
-    .eq("owner", OWNER)
-    .eq("papel", papel)
+    .select("id,project_id,papel,alvo,status,model_provider,model_name,parent_run_id,input_bundle_hash,output_hash,attempt,payload,started_at,finished_at")
+    .eq("owner", owner)
+    .eq("project_id", opcoes.projeto)
+    .eq("alvo", opcoes.alvo)
     .eq("status", "ok")
-    .ilike("model_provider", "%claude%")
-    .order("finished_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (error || !data) throw new Error(`${papel}: nenhum run real bem-sucedido (${error?.message ?? "ledger vazio"})`);
-  return conferirRunReal(data as RunBanco);
+    .gte("finished_at", corte)
+    .order("finished_at", { ascending: true });
+  if (error) throw new Error(`engine_runs read-only: ${error.message}`);
+  if (!Array.isArray(data)) throw new Error("engine_runs read-only: resposta nao e lista");
+  return data as RunBancoProva[];
+}
+
+async function invalidarSaidaAnterior(destino: string): Promise<string | null> {
+  const absoluto = path.resolve(destino);
+  const quarentena = `${absoluto}.invalidado-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  try {
+    await rename(absoluto, quarentena);
+    return quarentena;
+  } catch (erro) {
+    if ((erro as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw erro;
+  }
+}
+
+export async function executarProvaReadOnly(
+  opcoes: OpcoesProvaPapeis,
+  dependencias: { cliente: ClienteSupabaseProva; owner: string; head: string; invalidarEvidenciaFinal: () => void }
+): Promise<{ quantidade: number; assinatura: string }> {
+  const erros = validarPreflightLocal(opcoes, dependencias.head);
+  if (!UUID.test(dependencias.owner)) erros.push("owner UUID e obrigatorio");
+  if (erros.length) throw new Error(`preflight recusado: ${erros.join("; ")}`);
+  if (!opcoes.confirmar) return { quantidade: 0, assinatura: "nenhuma-consulta" };
+
+  await access(path.dirname(path.resolve(opcoes.saida)));
+  if (!process.env.SUPABASE_URL?.trim()) throw new Error("preflight recusado: SUPABASE_URL e obrigatorio");
+  const projectRef = new URL(process.env.SUPABASE_URL).hostname.split(".")[0];
+  dependencias.invalidarEvidenciaFinal();
+  await invalidarSaidaAnterior(opcoes.saida);
+  const antes = await consultarLedger(dependencias.cliente, dependencias.owner, opcoes);
+  const prova = validarOnzeRuns(antes, opcoes, dependencias.head);
+  const assinaturaAntes = assinaturaLedger(antes);
+  const depois = await consultarLedger(dependencias.cliente, dependencias.owner, opcoes);
+  const assinaturaDepois = assinaturaLedger(depois);
+  if (assinaturaDepois !== assinaturaAntes) throw new Error("ledger mudou entre as leituras pre/pos; prova recusada");
+
+  const papeis = prova.runs.map((run) => ({
+    papel: run.papel,
+    run_id: run.id,
+    project_id: run.project_id,
+    alvo: run.alvo,
+    status: "ok" as const,
+    model_provider: run.model_provider,
+    model_name: run.model_name,
+    parent_run_id: run.parent_run_id,
+    output_hash: run.output_hash,
+    started_at: run.started_at,
+    finished_at: run.finished_at!,
+  }));
+  const payload = {
+    tipo: "papeis_reais" as const,
+    ambiente: "producao" as const,
+    supabase_project_ref: projectRef,
+    project_id: opcoes.projeto,
+    executor_ref: "existing-ledger-role-proof/v2",
+    caminhosLimpeza: ["worker/src", "worker/scripts/v2-provar-papeis-reais.ts"],
+    chamadas_modelo: 0,
+    runs_criados: 0,
+    tabelas_lidas: ["engine_runs"],
+    tabelas_escritas: [],
+    ledger_pre_sha256: assinaturaAntes,
+    ledger_pos_sha256: assinaturaDepois,
+    passos: [
+      { nome: "ledger owner-scoped antes", exit_code: 0, saida: `sha256=${assinaturaAntes}; runs=${antes.length}` },
+      { nome: "11 papeis vinculados ao HEAD", exit_code: 0, saida: `papeis=${papeis.length}; tentativas=1 por papel; chamadas=0` },
+      { nome: "ledger owner-scoped depois", exit_code: 0, saida: `sha256=${assinaturaDepois}; inalterado=true` },
+    ],
+    execucoes_reais: {
+      papeis,
+      cascata: {
+        project_id: opcoes.projeto,
+        alvo: opcoes.alvo,
+        triagem_run_id: prova.triagem.id,
+        decisao_run_id: prova.decisao.id,
+        gatilho: String(prova.decisao.payload.gatilho),
+        veredito_triagem: String(prova.triagem.payload.veredito_triagem),
+        veredito_consolidado: String(prova.decisao.payload.veredito_consolidado),
+      },
+    },
+  };
+  const documento = {
+    ...payload,
+    proveniencia: criarProvenienciaEntrada(payload, {
+      produtor: "worker/scripts/v2-provar-papeis-reais.ts",
+      head_commit: dependencias.head,
+    }),
+  };
+  const destino = path.resolve(opcoes.saida);
+  const temporario = `${destino}.tmp-${process.pid}`;
+  await writeFile(temporario, JSON.stringify(documento, null, 2), "utf8");
+  await rename(temporario, destino);
+  return { quantidade: papeis.length, assinatura: assinaturaAntes };
 }
 
 async function main(): Promise<void> {
-  if (!process.argv.includes("--confirmar")) {
-    throw new Error("confirmação ausente; use --confirmar (isto não autoriza canário nem prosa)");
-  }
-  const workDir = process.env.WORK_DIR?.trim();
-  const claudeBin = process.env.CLAUDE_BIN?.trim();
-  const supabaseUrl = process.env.SUPABASE_URL?.trim();
-  if (!workDir || !claudeBin || !supabaseUrl) throw new Error("WORK_DIR, CLAUDE_BIN e SUPABASE_URL são obrigatórios");
-
-  // Fail-closed: o projeto exclusivo precisa existir, pertencer ao owner e estar
-  // explicitamente autorizado em produção. Nenhuma linha é criada aqui.
-  const [{ data: prova, error: erroProva }, { data: autorizacao, error: erroAut }] = await Promise.all([
-    sb.from("projects").select("id").eq("id", PROJETO_PROVA).eq("owner", OWNER).single(),
-    sb.from("engine_autorizacoes_v2").select("id,modo,ativo").eq("project_id", PROJETO_PROVA).eq("owner", OWNER).eq("ativo", true).maybeSingle(),
-  ]);
-  if (erroProva || !prova) throw new Error(`projeto exclusivo de prova ausente: ${erroProva?.message ?? PROJETO_PROVA}`);
-  if (erroAut || !autorizacao || autorizacao.modo !== "producao") {
-    throw new Error(`projeto de prova sem autorização ativa de produção: ${erroAut?.message ?? "ausente"}`);
-  }
-
-  const { data: fonte, error: erroFonte } = await sb
-    .from("projects")
-    .select("id,skill_escrita,idioma_origem")
-    .eq("id", PROJETO_FONTE)
-    .eq("owner", OWNER)
-    .single();
-  if (erroFonte || !fonte) throw new Error(`projeto-fonte somente leitura ausente: ${erroFonte?.message ?? PROJETO_FONTE}`);
-  const projetoFonte = fonte as ProjetoFonte;
-  const skillV1 = projetoFonte.skill_escrita?.trim() ?? "";
-  const contrato = carregarContrato(MAPA_SKILL_V1_V2[skillV1] ?? skillV1);
-
-  const dirFonte = path.join(workDir, PROJETO_FONTE);
-  const dirProva = path.join(workDir, PROJETO_PROVA);
-  const caminhoPerfil = path.join(dirFonte, "perfil-de-voz.md");
-  const caminhoCapitulo = path.join(dirFonte, "manuscrito", `capitulo-${String(CAPITULO_FONTE).padStart(2, "0")}.md`);
-  const [perfilTexto, texto] = await Promise.all([readFile(caminhoPerfil, "utf8"), readFile(caminhoCapitulo, "utf8")]);
-  if (texto.split(/\s+/).filter(Boolean).length < 500) throw new Error("capítulo-fonte curto demais para julgamento real");
-
-  const persistencia = new SupabasePersistencia();
-  const ficha = await persistencia.lerFichaMaisRecente(PROJETO_FONTE, CAPITULO_FONTE);
-  if (!ficha) throw new Error(`ficha real do capítulo ${CAPITULO_FONTE} ausente`);
-  if (ficha.schema !== "scene-spec/v1") throw new Error(`ficha real com schema inesperado: ${String(ficha.schema)}`);
-
-  const gravador = new Gravador({ persistencia, projectId: PROJETO_PROVA });
-  const provedor = new ProvedorClaudeCli(claudeBin, dirProva);
-  const mapa = mapaModelosDoAmbiente();
+  const opcoes = lerOpcoesProvaPapeis(process.argv.slice(2));
   const head = capturarHead(RAIZ);
-  const alvo = `pre-canary:${head}`;
-  const perfil = {
-    texto: perfilTexto,
-    skillId: contrato.contrato.id,
-    hash: createHash("sha256").update(perfilTexto, "utf8").digest("hex"),
-    validado: true,
-  };
-  const secaoTexto: SecaoContexto = { titulo: "TEXTO A AVALIAR", texto, fonte: `somente-leitura:${PROJETO_FONTE}:capitulo:${CAPITULO_FONTE}` };
-  const pacote = (papel: Papel, textoAvaliado: string, incluirFicha = true) =>
-    exigirPacote(
-      compilarPacote({
-        papel,
-        alvo,
-        contrato,
-        perfil,
-        ...(incluirFicha ? { ficha } : {}),
-        fatos: [{ ...secaoTexto, texto: textoAvaliado }],
-      }),
-      papel
-    );
-  const base = { gravador, provedor, mapa, maxTentativas: 2, payload: { finalidade: "prova_pre_canary_sem_prosa", fonte_hash: hashTexto(texto) } };
-
-  // 1) Triagem real, usando exatamente os parsers e medições do pipeline.
-  const sinais = medirSinais(texto, contrato.contrato);
-  const rRev = await executarPapel<Parecer>({
-    ...base,
-    papel: "revisor_literario",
-    alvo,
-    pacote: pacote("revisor_literario", texto),
-    tarefa: tarefaRevisor(CAPITULO_FONTE, resumoSinais(sinais), contrato.contrato),
-    parse: (saida) =>
-      hidratarOcorrenciasCitadas(
-        exigirDisposicaoCompleta(validarParecer(normalizarParecerBruto(extrairJson(saida), sinais)), sinais),
-        sinais
-      ),
-  });
-  const conferenciaTriagem = conferirParecer(rRev.valor, sinais);
-  const escalada = precisaEscalar(rRev.valor, sinais, { vaiFechar: true });
-  if (!escalada.escalar) throw new Error("cascata não escalou apesar do gatilho de fechamento");
-
-  // 2) Decisão real: mesmo projeto e mesmo alvo da triagem, parent_run_id ligado.
-  const rDec = await executarPapel({
-    ...base,
-    papel: "revisor_decisao",
-    alvo,
-    pacote: pacote("revisor_decisao", texto),
-    tarefa: tarefaDecisaoCascata(CAPITULO_FONTE, resumoSinais(sinais), rRev.valor, escalada.motivo),
-    parse: (saida) => validarDelta(extrairJson(saida), sinais),
-    parentRunId: rRev.runId,
-    payload: { finalidade: "prova_pre_canary_sem_prosa", passada: "decisao", gatilho: escalada.motivo, fonte_hash: hashTexto(texto) },
-  });
-  const consolidado = hidratarOcorrenciasCitadas(
-    exigirDisposicaoCompleta(validarParecer(aplicarDelta(rRev.valor, rDec.valor, sinais)), sinais),
-    sinais
-  );
-  const conferenciaFinal = conferirParecer(consolidado, sinais);
-
-  // 3) Conformidade real + consumidor determinístico. Nada é persistido.
-  const sinaisConformidade = medirConformidade(ficha, texto);
-  const rConformidade = await executarPapel({
-    ...base,
-    papel: "conformidade_ficha",
-    alvo,
-    pacote: pacote("conformidade_ficha", texto),
-    tarefa: tarefaConformidade(CAPITULO_FONTE, ficha, resumoConformidade(sinaisConformidade)),
-    parse: (saida) => validarParecerConformidade(extrairJson(saida)),
-  });
-  const conformidade = conferirConformidade(rConformidade.valor, ficha, texto);
-
-  // 4) Extração real + derivação pura. O resultado não vai ao estado.
-  const rMemoria = await executarPapel({
-    ...base,
-    papel: "extrator_memoria",
-    alvo,
-    pacote: pacote("extrator_memoria", texto),
-    tarefa: tarefaExtratorMemoria(CAPITULO_FONTE, ficha),
-    parse: (saida) => validarExtracaoProsa(extrairJson(saida)),
-  });
-  const memoriaDerivada = derivarMemoriaDaProsa({
-    capitulo: CAPITULO_FONTE,
-    texto,
-    ficha,
-    extracao: rMemoria.valor,
-    em: new Date().toISOString(),
-  });
-
-  // 5) Julgamento real de idioma. O texto técnico fixo existe apenas em memória,
-  // garante que o detector acione o papel e nunca é tratado como capítulo.
-  const textoIdioma = "O telemóvel ficou no autocarro. Ela procurou a casa de banho, abriu o ficheiro e anotou a morada antes de regressar ao passeio.";
-  const sinalIdioma = medirIdioma(textoIdioma, projetoFonte.idioma_origem || "pt-BR");
-  if (!sinalIdioma.divergentesNarracao.length && !sinalIdioma.divergentesDialogo.length) {
-    throw new Error("fixture técnica não acionou o detector de variante");
+  const erros = validarPreflightLocal(opcoes, head);
+  const arvore = worktreeLimpa(RAIZ, ["worker/src", "worker/scripts/v2-provar-papeis-reais.ts"]);
+  if (!arvore.limpa) erros.push(`worktree suja: ${arvore.sujos.join(", ")}`);
+  if (!process.env.SUPABASE_URL?.trim()) erros.push("SUPABASE_URL e obrigatorio");
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) erros.push("SUPABASE_SERVICE_ROLE_KEY e obrigatorio");
+  if (!process.env.OWNER_USER_ID?.trim()) erros.push("OWNER_USER_ID e obrigatorio");
+  if (erros.length) throw new Error(`preflight recusado: ${erros.join("; ")}`);
+  if (!opcoes.confirmar) {
+    console.log("PREFLIGHT_PAPEIS_OK; CONSULTAS_DB=0; CHAMADAS_MODELO=0; ARQUIVOS_ESCRITOS=0");
+    console.log("use --confirmar para autorizar duas leituras owner-scoped de engine_runs");
+    return;
   }
-  const rIdioma = await executarPapel({
-    ...base,
-    papel: "julgamento_idioma",
-    alvo,
-    pacote: pacote("julgamento_idioma", textoIdioma, false),
-    tarefa: tarefaIdioma(CAPITULO_FONTE, projetoFonte.idioma_origem || "pt-BR", resumoIdioma(sinalIdioma)),
-    parse: (saida) => validarParecerIdioma(extrairJson(saida)),
+  // Import tardio: o dry-run nao cria sequer cliente remoto.
+  const { OWNER, sb } = await import("../src/supabase.js");
+  const resultado = await executarProvaReadOnly(opcoes, {
+    cliente: sb as unknown as ClienteSupabaseProva,
+    owner: OWNER,
+    head,
+    invalidarEvidenciaFinal: () => invalidarEvidenciaAnterior(RAIZ, "papeis_reais"),
   });
-  const vereditoIdioma = decidirIdioma(sinalIdioma, rIdioma.valor);
-
-  const produzidos = new Map<Papel, string>([
-    ["revisor_literario", rRev.runId],
-    ["revisor_decisao", rDec.runId],
-    ["conformidade_ficha", rConformidade.runId],
-    ["extrator_memoria", rMemoria.runId],
-    ["julgamento_idioma", rIdioma.runId],
-  ]);
-  const papeis = await Promise.all(
-    PAPEIS_ENGINE_V2.map((papel) => {
-      const id = produzidos.get(papel);
-      return id ? lerRun(id) : ultimoRunReal(papel);
-    })
-  );
-  const porPapel = new Map(papeis.map((run) => [run.papel, run]));
-  if (porPapel.size !== PAPEIS_ENGINE_V2.length) throw new Error(`ledger retornou ${porPapel.size}/11 papéis únicos`);
-
-  const execucoesReais: ExecucoesReaisEvidencia = {
-    papeis,
-    cascata: {
-      project_id: PROJETO_PROVA,
-      alvo,
-      triagem_run_id: rRev.runId,
-      decisao_run_id: rDec.runId,
-      gatilho: escalada.motivo,
-      veredito_triagem: conferenciaTriagem.verdictEfetivo,
-      veredito_consolidado: conferenciaFinal.verdictEfetivo,
-    },
-  };
-  const projectRef = new URL(supabaseUrl).hostname.split(".")[0];
-  const saida = {
-    tipo: "papeis_reais",
-    ambiente: "producao",
-    supabase_project_ref: projectRef,
-    project_id: PROJETO_PROVA,
-    executor_ref: "pre-canary-real-role-proof/v1",
-    caminhosLimpeza: ["worker/src", "worker/scripts", "src"],
-    passos: [
-      { nome: "triagem literária real", exit_code: 0, saida: `run ${rRev.runId}; veredito efetivo ${conferenciaTriagem.verdictEfetivo}` },
-      { nome: "segunda passada real da cascata", exit_code: 0, saida: `run ${rDec.runId}; gatilho ${escalada.motivo}; consolidado ${conferenciaFinal.verdictEfetivo}` },
-      { nome: "conformidade ficha-prosa real", exit_code: 0, saida: `run ${rConformidade.runId}; conforme=${conformidade.conforme}; ${conformidade.validadas.length} afirmações localizadas` },
-      { nome: "extração de memória real", exit_code: 0, saida: `run ${rMemoria.runId}; ${memoriaDerivada.entradas.length} entradas verificadas; ${memoriaDerivada.recusadas.length} recusadas` },
-      { nome: "julgamento de idioma real", exit_code: 0, saida: `run ${rIdioma.runId}; passou=${vereditoIdioma.passou}` },
-      { nome: "consulta completa do ledger", exit_code: 0, saida: `${papeis.length}/11 papéis reais únicos; cascata no projeto exclusivo e alvo ${alvo}` },
-    ],
-    execucoes_reais: execucoesReais,
-  };
-  const dirEvidencias = path.join(RAIZ, ".evidencias");
-  await mkdir(dirEvidencias, { recursive: true });
-  const destino = path.join(dirEvidencias, "papeis-reais-input.json");
-  await writeFile(destino, JSON.stringify(saida, null, 2), "utf8");
-  console.log(`PROVA_PAPEIS_REAIS_EXECUTADA: ${papeis.length}/11; cascata=${rRev.runId}->${rDec.runId}`);
-  console.log(`ENTRADA_EVIDENCIA: ${destino}`);
-  console.log("PROSA_GERADA=0; CAPITULOS_PERSISTIDOS=0; REVIEWS_PERSISTIDOS=0; ESTADO_MUTADO=0");
+  console.log(`PROVA_PAPEIS_OK; PAPEIS=${resultado.quantidade}; CHAMADAS_MODELO=0; WRITES_DB=0`);
 }
 
-await main();
+if (process.argv[1] && path.resolve(process.argv[1]) === ARQUIVO) {
+  await main().catch((erro) => {
+    console.error(erro instanceof Error ? erro.message : String(erro));
+    process.exitCode = 1;
+  });
+}

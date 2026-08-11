@@ -12,12 +12,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { gerarEvidencia } from "../src/v2/gerador-evidencia.js";
+import { capturarHead } from "../src/v2/execucao.js";
+import { gerarEvidencia, invalidarEvidenciaAnterior } from "../src/v2/gerador-evidencia.js";
 import { fingerprintsAtuais } from "../src/v2/fingerprints.js";
+import { validarProvenienciaEntrada } from "../src/v2/evidencia-externa.js";
 import type {
   ArtefatoEvidencia,
   EstadoRemoto,
   ExecucoesReaisEvidencia,
+  ProvenienciaEntradaEvidencia,
   TipoEvidencia,
 } from "../src/v2/evidencia-externa.js";
 
@@ -50,15 +53,47 @@ interface Entrada {
   remoto?: Omit<EstadoRemoto, "remote_schema_hash">;
   artefatos?: ArtefatoEvidencia[];
   execucoes_reais?: ExecucoesReaisEvidencia;
+  proveniencia: ProvenienciaEntradaEvidencia;
 }
 
+const TIPOS: TipoEvidencia[] = ["migracoes_remotas", "integracao_real", "ui_autenticada", "provedor_real", "papeis_reais"];
+const CAMINHOS_POR_TIPO: Record<TipoEvidencia, string[]> = {
+  migracoes_remotas: ["worker/src", "worker/scripts", "supabase"],
+  integracao_real: ["worker/src", "worker/scripts/v2-materializar-documentos.ts", "src", "supabase"],
+  ui_autenticada: ["worker/src", "worker/scripts", "src"],
+  provedor_real: ["worker/src", "worker/scripts/smoke-provedor.ts"],
+  papeis_reais: ["worker/src", "worker/scripts/v2-provar-papeis-reais.ts", "worker/skills-v2"],
+};
+
 const caminho = arg("--entrada");
-if (!caminho || !existsSync(caminho)) {
+if (!caminho || !existsSync(caminho) || process.argv.length !== 4) {
   console.error("uso: npx tsx scripts/gerar-evidencia.ts --entrada <arquivo.json>");
   process.exit(1);
 }
 
-const e = JSON.parse(readFileSync(caminho, "utf8")) as Entrada;
+let e: Entrada;
+try {
+  e = JSON.parse(readFileSync(caminho, "utf8")) as Entrada;
+} catch (erro) {
+  console.error(`entrada inválida: ${erro instanceof Error ? erro.message : String(erro)}`);
+  process.exit(1);
+}
+if (!e || typeof e !== "object" || !TIPOS.includes(e.tipo)) {
+  console.error("entrada inválida: tipo ausente ou desconhecido");
+  process.exit(1);
+}
+
+// A partir daqui uma tentativa atual existe. Mesmo se a proveniência ou algum
+// passo reprovar, o verde antigo deste tipo deixa de valer imediatamente.
+invalidarEvidenciaAnterior(RAIZ, e.tipo);
+const { proveniencia, ...entradaSemProveniencia } = e;
+const validacaoProveniencia = validarProvenienciaEntrada(entradaSemProveniencia, proveniencia, {
+  head_commit: capturarHead(RAIZ),
+});
+if (!validacaoProveniencia.valida) {
+  console.error(`entrada recusada: ${validacaoProveniencia.motivos.join(" | ")}`);
+  process.exit(1);
+}
 
 const r = await gerarEvidencia({
   tipo: e.tipo,
@@ -68,7 +103,8 @@ const r = await gerarEvidencia({
   executor_ref: e.executor_ref,
   raiz: RAIZ,
   fingerprints: fingerprintsAtuais(RAIZ, DIR_WORKER),
-  caminhosLimpeza: e.caminhosLimpeza,
+  // O produtor não escolhe o escopo que o fiscaliza; a lista é fechada por tipo.
+  caminhosLimpeza: CAMINHOS_POR_TIPO[e.tipo],
   // Os passos já rodaram: o harness apenas transporta o código de saída real.
   // Nenhum deles é re-executado aqui, e nenhum pode ser "declarado" aprovado.
   passos: e.passos.map((p) => ({

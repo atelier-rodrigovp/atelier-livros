@@ -17,7 +17,7 @@
 // sem passos com `exit_code`, sem log e sem introspecção do banco, a validação
 // recusa.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { PAPEIS_ENGINE_V2, type Papel } from "./tipos.js";
 
 export const SCHEMA_EVIDENCIA = "evidencia-externa/v2";
@@ -34,8 +34,111 @@ export type TipoEvidencia =
 
 export type ResultadoEvidencia = "aprovado" | "reprovado";
 
-/** Tipos que tocam o banco e por isso devem trazer introspecção real. */
-export const TIPOS_COM_REMOTO: TipoEvidencia[] = ["migracoes_remotas", "integracao_real"];
+export const SCHEMA_PROVENIENCIA_ENTRADA = "evidencia-externa-input/v1";
+
+export type ProdutorEntradaEvidencia =
+  | "worker/scripts/v2-materializar-documentos.ts"
+  | "worker/scripts/smoke-provedor.ts"
+  | "worker/scripts/v2-provar-papeis-reais.ts";
+
+export interface ProvenienciaEntradaEvidencia {
+  schema: typeof SCHEMA_PROVENIENCIA_ENTRADA;
+  produtor: ProdutorEntradaEvidencia;
+  execucao_id: string;
+  gerado_em: string;
+  head_commit: string;
+  /** SHA-256 canônico de todo o objeto de entrada, sem este campo `proveniencia`. */
+  input_sha256: string;
+  fontes: {
+    passos: "capturados-na-execucao";
+    remoto?: "introspeccao-remota-observada";
+    artefatos?: "download-tecnico-observado" | "download-ui-autenticada-observado";
+    execucoes_reais?: "ledger-owner-scoped-observado";
+  };
+}
+
+const PRODUTOR_POR_TIPO: Partial<Record<TipoEvidencia, ProdutorEntradaEvidencia>> = {
+  integracao_real: "worker/scripts/v2-materializar-documentos.ts",
+  provedor_real: "worker/scripts/smoke-provedor.ts",
+  papeis_reais: "worker/scripts/v2-provar-papeis-reais.ts",
+};
+
+function jsonCanonico(valor: unknown): string {
+  if (valor === null || typeof valor !== "object") return JSON.stringify(valor);
+  if (Array.isArray(valor)) return `[${valor.map(jsonCanonico).join(",")}]`;
+  const objeto = valor as Record<string, unknown>;
+  return `{${Object.keys(objeto)
+    .sort()
+    .map((chave) => `${JSON.stringify(chave)}:${jsonCanonico(objeto[chave])}`)
+    .join(",")}}`;
+}
+
+export function hashEntradaEvidencia(entradaSemProveniencia: unknown): string {
+  return createHash("sha256").update(jsonCanonico(entradaSemProveniencia)).digest("hex");
+}
+
+export function criarProvenienciaEntrada(
+  entradaSemProveniencia: { tipo: TipoEvidencia; passos?: unknown; remoto?: unknown; artefatos?: unknown; execucoes_reais?: unknown },
+  opcoes: { produtor: ProdutorEntradaEvidencia; head_commit: string; agora?: string; execucao_id?: string }
+): ProvenienciaEntradaEvidencia {
+  const fontes: ProvenienciaEntradaEvidencia["fontes"] = { passos: "capturados-na-execucao" };
+  if (entradaSemProveniencia.remoto !== undefined) fontes.remoto = "introspeccao-remota-observada";
+  if (entradaSemProveniencia.artefatos !== undefined) fontes.artefatos = "download-tecnico-observado";
+  if (entradaSemProveniencia.execucoes_reais !== undefined) fontes.execucoes_reais = "ledger-owner-scoped-observado";
+  return {
+    schema: SCHEMA_PROVENIENCIA_ENTRADA,
+    produtor: opcoes.produtor,
+    execucao_id: opcoes.execucao_id ?? randomUUID(),
+    gerado_em: opcoes.agora ?? new Date().toISOString(),
+    head_commit: opcoes.head_commit,
+    input_sha256: hashEntradaEvidencia(entradaSemProveniencia),
+    fontes,
+  };
+}
+
+export function validarProvenienciaEntrada(
+  entradaSemProveniencia: { tipo?: unknown; passos?: unknown; remoto?: unknown; artefatos?: unknown; execucoes_reais?: unknown },
+  proveniencia: unknown,
+  esperado: { head_commit: string; agora?: string; idadeMaximaMs?: number }
+): ValidacaoEvidencia {
+  const motivos: string[] = [];
+  if (!proveniencia || typeof proveniencia !== "object") return { valida: false, motivos: ["proveniência factual ausente"] };
+  const p = proveniencia as Partial<ProvenienciaEntradaEvidencia>;
+  if (p.schema !== SCHEMA_PROVENIENCIA_ENTRADA) motivos.push("schema de proveniência inesperado");
+  const tipo = entradaSemProveniencia.tipo as TipoEvidencia;
+  const produtorEsperado = PRODUTOR_POR_TIPO[tipo];
+  if (!produtorEsperado) motivos.push(`tipo ${String(tipo)} não possui produtor factual autorizado`);
+  else if (p.produtor !== produtorEsperado) motivos.push(`produtor ${String(p.produtor)} não produz ${tipo}`);
+  if (!/^[0-9a-f]{40}$/.test(p.head_commit ?? "") || p.head_commit !== esperado.head_commit) {
+    motivos.push("HEAD da execução não corresponde ao HEAD atual");
+  }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(p.execucao_id ?? "")) {
+    motivos.push("execucao_id de proveniência inválido");
+  }
+  const agora = Date.parse(esperado.agora ?? new Date().toISOString());
+  const geradoEm = Date.parse(p.gerado_em ?? "");
+  const idadeMaxima = esperado.idadeMaximaMs ?? 6 * 60 * 60 * 1000;
+  if (!Number.isFinite(geradoEm) || geradoEm > agora + 60_000 || agora - geradoEm > idadeMaxima) {
+    motivos.push("entrada não pertence a uma execução atual verificável");
+  }
+  if (p.input_sha256 !== hashEntradaEvidencia(entradaSemProveniencia)) motivos.push("input_sha256 não confere com o conteúdo");
+  if (p.fontes?.passos !== "capturados-na-execucao" || !Array.isArray(entradaSemProveniencia.passos)) {
+    motivos.push("passos sem fonte factual declarada");
+  }
+  if (TIPOS_COM_REMOTO.includes(tipo) && (p.fontes?.remoto !== "introspeccao-remota-observada" || !entradaSemProveniencia.remoto)) {
+    motivos.push("remoto sem introspecção factual observada");
+  }
+  if (TIPOS_COM_ARTEFATO.includes(tipo) && (!p.fontes?.artefatos || !entradaSemProveniencia.artefatos)) {
+    motivos.push("artefatos sem download factual observado");
+  }
+  if (tipo === "papeis_reais" && (p.fontes?.execucoes_reais !== "ledger-owner-scoped-observado" || !entradaSemProveniencia.execucoes_reais)) {
+    motivos.push("execuções reais sem consulta owner-scoped observada");
+  }
+  return { valida: motivos.length === 0, motivos };
+}
+
+/** Só a prova de migrations certifica schema e exige introspecção completa. */
+export const TIPOS_COM_REMOTO: TipoEvidencia[] = ["migracoes_remotas"];
 
 /** Tipos que baixam artefato e por isso devem provar o que baixaram. */
 export const TIPOS_COM_ARTEFATO: TipoEvidencia[] = ["integracao_real", "ui_autenticada"];
@@ -276,8 +379,8 @@ export function validarEvidencia(ev: unknown, esperado: EsperadoEvidencia): Vali
     if (!Array.isArray(e.artefatos) || e.artefatos.length === 0) motivos.push("nenhum artefato baixado registrado");
     else {
       for (const a of e.artefatos) {
-        if (!a?.hash) motivos.push(`artefato ${a?.nome ?? "?"} sem hash`);
-        if (!a?.bytes) motivos.push(`artefato ${a?.nome ?? "?"} com 0 byte`);
+        if (!/^[0-9a-f]{64}$/i.test(a?.hash ?? "")) motivos.push(`artefato ${a?.nome ?? "?"} sem hash SHA-256 válido`);
+        if (!Number.isSafeInteger(a?.bytes) || a.bytes <= 0) motivos.push(`artefato ${a?.nome ?? "?"} com 0 byte ou bytes inválidos`);
       }
     }
   }

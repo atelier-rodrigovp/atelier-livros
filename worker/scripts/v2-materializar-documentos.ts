@@ -17,8 +17,8 @@
 //   (sem --confirmar, faz tudo menos o upload)
 
 import "dotenv/config";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -31,6 +31,9 @@ import {
   type IndiceDocumentos,
 } from "../src/v2/documentos.js";
 import { lerAutorizacaoProjeto } from "../src/v2/release.js";
+import { capturarHead } from "../src/v2/execucao.js";
+import { criarProvenienciaEntrada } from "../src/v2/evidencia-externa.js";
+import { invalidarEvidenciaAnterior } from "../src/v2/gerador-evidencia.js";
 import type { FundacaoV2 } from "../src/v2/fundacao.js";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -43,11 +46,13 @@ const arg = (n: string) => {
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 
 const projeto = arg("--projeto");
-if (!projeto) {
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+if (!projeto || !UUID.test(projeto)) {
   console.error("uso: --projeto <uuid> [--saida <arquivo.json>] [--confirmar]");
   process.exit(1);
 }
 const confirmar = process.argv.includes("--confirmar");
+const saidaInformada = arg("--saida");
 
 interface Passo {
   nome: string;
@@ -67,7 +72,33 @@ const reg = (nome: string, ok: boolean, saida: string, comando?: string) => {
 
 const WORK_DIR = process.env.WORK_DIR;
 if (!WORK_DIR) throw new Error("WORK_DIR não definido no .env do worker");
-const dirProjeto = path.join(WORK_DIR, projeto);
+const raizWork = realpathSync(path.resolve(WORK_DIR));
+const candidatoProjeto = path.resolve(raizWork, projeto);
+const relativoProjeto = path.relative(raizWork, candidatoProjeto);
+if (!relativoProjeto || relativoProjeto.startsWith("..") || path.isAbsolute(relativoProjeto)) {
+  throw new Error("projeto fora de WORK_DIR — recusado");
+}
+if (!existsSync(candidatoProjeto)) throw new Error("diretório do projeto ausente em WORK_DIR");
+const dirProjeto = realpathSync(candidatoProjeto);
+const relativoReal = path.relative(raizWork, dirProjeto);
+if (!relativoReal || relativoReal.startsWith("..") || path.isAbsolute(relativoReal)) {
+  throw new Error("diretório real do projeto escapa de WORK_DIR — recusado");
+}
+
+let saidaAbsoluta: string | undefined;
+if (confirmar) {
+  if (!saidaInformada) throw new Error("--confirmar exige --saida <arquivo.json>; escrita sem input factual é recusada");
+  saidaAbsoluta = path.resolve(saidaInformada);
+  if (path.extname(saidaAbsoluta).toLowerCase() !== ".json" || !existsSync(path.dirname(saidaAbsoluta))) {
+    throw new Error("--saida deve apontar para arquivo .json em diretório já existente");
+  }
+  // A tentativa atual invalida tanto o certificado final quanto o input antigo
+  // antes de qualquer write remoto. Falhar depois daqui nunca preserva verde.
+  invalidarEvidenciaAnterior(RAIZ, "integracao_real");
+  if (existsSync(saidaAbsoluta)) {
+    renameSync(saidaAbsoluta, `${saidaAbsoluta}.invalidado-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 3. FAIL-CLOSED: sem autorização ativa, não se toca no Storage.
@@ -77,12 +108,24 @@ const dirProjeto = path.join(WORK_DIR, projeto);
 // ---------------------------------------------------------------------------
 const aut = await lerAutorizacaoProjeto(projeto);
 reg(
-  "autorizacao ativa do projeto em engine_autorizacoes_v2",
-  !!aut,
-  aut ? `modo=${aut.modo} por=${aut.autorizado_por}` : "nenhuma autorizacao ativa — fail-closed"
+  "autorizacao de producao ativa e vinculada ao projeto",
+  !!aut && aut.project_id === projeto && aut.modo === "producao",
+  aut ? `project_id=${aut.project_id}; modo=${aut.modo}` : "nenhuma autorizacao ativa — fail-closed"
 );
 
 const { sb, OWNER } = await import("../src/supabase.js");
+if (!OWNER) throw new Error("OWNER_USER_ID não definido");
+const { data: projetoLinha, error: erroProjeto } = await sb
+  .from("projects")
+  .select("id")
+  .eq("owner", OWNER)
+  .eq("id", projeto)
+  .maybeSingle();
+reg(
+  "projeto existe no escopo do owner configurado",
+  !erroProjeto && projetoLinha?.id === projeto,
+  erroProjeto?.message ?? (projetoLinha ? `owner/project_id conferidos: ${projeto}` : "projeto owner-scoped ausente")
+);
 const { data: estadoLinha, error: erroEstado } = await sb
   .from("engine_state")
   .select("doc")
@@ -167,29 +210,29 @@ reg(
   divergenciasManifesto.length ? divergenciasManifesto.join(" | ") : `${docs.length} documentos, hashes semânticos conferidos`
 );
 
-if (!OWNER) throw new Error("OWNER_USER_ID não definido");
-
 if (!confirmar) {
   console.log(`\nnada foi enviado. Chaves que seriam usadas:`);
   for (const d of docs) console.log(`  ${chaveStorage(OWNER, projeto, d.caminho)}`);
-  console.log(`\nuse --confirmar para subir e conferir.`);
+  console.log(`\npreflight factual concluído; Storage não foi chamado. Use --confirmar para staging, publicação e conferência técnica.`);
   process.exit(0);
 }
 
 // ---------------------------------------------------------------------------
-// 4. Upload pelo caminho canônico + download de volta com conferência de hash.
+// 4. Staging completo, snapshot dos destinos, publicação e rollback em falha.
 // ---------------------------------------------------------------------------
 const { uploadFile } = await import("../src/lib.js");
 const artefatos: { nome: string; hash: string; bytes: number }[] = [];
+const bucket = sb.storage.from("manuscritos");
+const execucaoId = randomUUID();
 
-async function baixarComoInterface(chave: string): Promise<{ bytes: Buffer | null; erro: string | null }> {
+async function baixarTecnico(chave: string): Promise<{ bytes: Buffer | null; erro: string | null }> {
   const { data: assinatura, error: erroAssinatura } = await sb.storage.from("manuscritos").createSignedUrl(chave, 60);
   if (erroAssinatura || !assinatura?.signedUrl) {
     return { bytes: null, erro: erroAssinatura?.message ?? "URL assinada ausente" };
   }
   try {
-    // A interface abre uma URL assinada nova. O sufixo impede que a própria
-    // prova seja satisfeita por uma resposta CDN anterior ao upsert.
+    // Verificação TÉCNICA por service_role + URL assinada. Isto NÃO comprova a
+    // sessão autenticada da UI nem suas políticas RLS; essa é outra evidência.
     const separador = assinatura.signedUrl.includes("?") ? "&" : "?";
     const resposta = await fetch(`${assinatura.signedUrl}${separador}evidencia=${Date.now()}`);
     if (!resposta.ok) return { bytes: null, erro: `HTTP ${resposta.status}` };
@@ -199,71 +242,114 @@ async function baixarComoInterface(chave: string): Promise<{ bytes: Buffer | nul
   }
 }
 
-for (const d of docs) {
-  const chave = chaveStorage(OWNER, projeto, d.caminho);
-  await uploadFile("manuscritos", chave, path.join(dirProjeto, d.caminho));
+interface ArquivoPublicacao { nome: string; local: string; chave: string; chaveStage: string; hash: string }
+const tmpIndice = path.join(dirProjeto, `.indice-documentos.${execucaoId}.tmp.json`);
+writeFileSync(tmpIndice, JSON.stringify(indice, null, 2), "utf8");
+const arquivos: ArquivoPublicacao[] = [
+  ...docs.map((d) => ({
+    nome: d.caminho,
+    local: path.join(dirProjeto, d.caminho),
+    chave: chaveStorage(OWNER, projeto, d.caminho),
+    chaveStage: chaveStorage(OWNER, projeto, `.__staging/${execucaoId}/${d.caminho}`),
+    hash: sha(Buffer.from(d.conteudo, "utf8")),
+  })),
+  {
+    nome: "indice-documentos.json",
+    local: tmpIndice,
+    chave: chaveStorage(OWNER, projeto, "indice-documentos.json"),
+    chaveStage: chaveStorage(OWNER, projeto, `.__staging/${execucaoId}/indice-documentos.json`),
+    hash: sha(readFileSync(tmpIndice)),
+  },
+];
 
-  // O que importa não é "o upload não deu erro": é o que VOLTA pelo MESMO
-  // mecanismo que a interface usa (URL assinada nova).
-  const baixadoAssinado = await baixarComoInterface(chave);
-  if (baixadoAssinado.erro || !baixadoAssinado.bytes) {
-    reg(`download assinado de ${d.caminho}`, false, baixadoAssinado.erro ?? "sem conteudo");
-    break;
-  }
-  const baixado = baixadoAssinado.bytes;
-  const hOrigem = sha(Buffer.from(d.conteudo, "utf8"));
-  const hVolta = sha(baixado);
-  reg(
-    `upload + download com hash conferido: ${d.caminho}`,
-    hOrigem === hVolta,
-    hOrigem === hVolta ? `sha256 ${hVolta.slice(0, 16)}… (${baixado.length} bytes)` : `origem ${hOrigem.slice(0, 16)} != volta ${hVolta.slice(0, 16)}`
-  );
-  artefatos.push({ nome: d.caminho, hash: hVolta, bytes: baixado.length });
+type Snapshot = { bytes: Buffer; contentType: string } | null;
+async function snapshot(chave: string): Promise<Snapshot> {
+  const barra = chave.lastIndexOf("/");
+  const pasta = chave.slice(0, barra);
+  const nome = chave.slice(barra + 1);
+  const { data: lista, error: erroLista } = await bucket.list(pasta, { search: nome, limit: 100 });
+  if (erroLista) throw new Error(`snapshot/list ${chave}: ${erroLista.message}`);
+  if (!lista?.some((item) => item.name === nome)) return null;
+  const { data, error } = await bucket.download(chave);
+  if (error || !data) throw new Error(`snapshot/download ${chave}: ${error?.message ?? "sem bytes"}`);
+  return { bytes: Buffer.from(await data.arrayBuffer()), contentType: data.type || "application/octet-stream" };
 }
 
-// Índice publicado por último: a tela só deve enxergar o conjunto completo.
-const chaveIndice = chaveStorage(OWNER, projeto, "indice-documentos.json");
-const tmpIndice = path.join(dirProjeto, "indice-documentos.json");
-writeFileSync(tmpIndice, JSON.stringify(indice, null, 2), "utf8");
-await uploadFile("manuscritos", chaveIndice, tmpIndice);
-const indiceBaixado = await baixarComoInterface(chaveIndice);
-const bIdx = indiceBaixado.bytes ?? Buffer.alloc(0);
-reg(
-  "indice-documentos.json publicado e conferido por URL assinada",
-  !indiceBaixado.erro && bIdx.length > 0 && sha(bIdx) === sha(readFileSync(tmpIndice)),
-  indiceBaixado.erro ?? `sha256 ${sha(bIdx).slice(0, 16)}… (${bIdx.length} bytes)`
-);
-artefatos.push({ nome: "indice-documentos.json", hash: sha(bIdx), bytes: bIdx.length });
+async function restaurar(chave: string, anterior: Snapshot): Promise<void> {
+  if (!anterior) {
+    const { error } = await bucket.remove([chave]);
+    if (error) throw new Error(`rollback/remove ${chave}: ${error.message}`);
+    return;
+  }
+  const { error } = await bucket.upload(chave, anterior.bytes, { upsert: true, contentType: anterior.contentType });
+  if (error) throw new Error(`rollback/upload ${chave}: ${error.message}`);
+}
 
-const saida = arg("--saida");
-if (saida) {
+const anteriores = new Map<string, Snapshot>();
+const publicados: ArquivoPublicacao[] = [];
+try {
+  for (const arquivo of arquivos) anteriores.set(arquivo.chave, await snapshot(arquivo.chave));
+  reg("snapshot restaurável dos destinos", true, `${anteriores.size} destinos inventariados antes da escrita`);
+
+  for (const arquivo of arquivos) {
+    await uploadFile("manuscritos", arquivo.chaveStage, arquivo.local);
+    const volta = await baixarTecnico(arquivo.chaveStage);
+    if (volta.erro || !volta.bytes || sha(volta.bytes) !== arquivo.hash) {
+      throw new Error(`staging não conferiu ${arquivo.nome}: ${volta.erro ?? "hash divergente"}`);
+    }
+  }
+  reg("staging completo e conferido", true, `${arquivos.length} objetos; nenhum destino público alterado`);
+
+  // O índice é o último item: consumidores nunca recebem manifesto novo antes
+  // de todos os documentos. Qualquer falha restaura cada destino já publicado.
+  for (const arquivo of arquivos) {
+    await uploadFile("manuscritos", arquivo.chave, arquivo.local);
+    publicados.push(arquivo);
+    const volta = await baixarTecnico(arquivo.chave);
+    if (volta.erro || !volta.bytes || sha(volta.bytes) !== arquivo.hash) {
+      throw new Error(`publicação técnica não conferiu ${arquivo.nome}: ${volta.erro ?? "hash divergente"}`);
+    }
+    artefatos.push({ nome: arquivo.nome, hash: arquivo.hash, bytes: volta.bytes.length });
+  }
+  reg("publicação técnica completa com índice por último", true, `${artefatos.length} objetos conferidos por hash`);
+} catch (erroPublicacao) {
+  const errosRollback: string[] = [];
+  for (const arquivo of [...publicados].reverse()) {
+    try { await restaurar(arquivo.chave, anteriores.get(arquivo.chave) ?? null); }
+    catch (erro) { errosRollback.push(erro instanceof Error ? erro.message : String(erro)); }
+  }
+  throw new Error(
+    `publicação abortada e rollback acionado: ${erroPublicacao instanceof Error ? erroPublicacao.message : String(erroPublicacao)}` +
+    (errosRollback.length ? `; ROLLBACK INCOMPLETO: ${errosRollback.join(" | ")}` : "; destinos restaurados")
+  );
+} finally {
+  rmSync(tmpIndice, { force: true });
+  const { error: erroLimpezaStage } = await bucket.remove(arquivos.map((a) => a.chaveStage));
+  if (erroLimpezaStage) console.warn(`AVISO: staging técnico não pôde ser limpo: ${erroLimpezaStage.message}`);
+}
+
+if (saidaAbsoluta) {
+  const payload = {
+    tipo: "integracao_real" as const,
+    ambiente: "producao" as const,
+    supabase_project_ref: process.env.SUPABASE_PROJECT_REF,
+    project_id: projeto,
+    executor_ref: "owner-atelier-livros",
+    caminhosLimpeza: ["worker/src", "worker/scripts/v2-materializar-documentos.ts", "src", "supabase"],
+    passos,
+    artefatos,
+  };
+  if (!payload.supabase_project_ref) throw new Error("SUPABASE_PROJECT_REF ausente; entrada factual não será gravada");
+  const proveniencia = criarProvenienciaEntrada(payload, {
+    produtor: "worker/scripts/v2-materializar-documentos.ts",
+    head_commit: capturarHead(RAIZ),
+    execucao_id: execucaoId,
+  });
   writeFileSync(
-    saida,
-    JSON.stringify(
-      {
-        tipo: "integracao_real",
-        ambiente: "producao",
-        supabase_project_ref: process.env.SUPABASE_PROJECT_REF ?? "dzgbatsecbkjmucmigjv",
-        project_id: projeto,
-        executor_ref: "owner-atelier-livros",
-        caminhosLimpeza: ["worker/src/v2", "src/lib"],
-        passos,
-        artefatos,
-        remoto: {
-          migrations_applied: ["engine_v2_autorizacoes.sql", "engine_v2_historico.sql", "engine_v2_fluxo.sql"],
-          tabelas: ["engine_autorizacoes_v2", "engine_eventos_v2", "engine_excecoes_admin_v2", "engine_preferencias_v2"],
-          columns: ["projects.briefing_aprovado:jsonb"],
-          constraints: ["projects.projects_briefing_aprovado_schema:CHECK"],
-          policies: ["engine_autorizacoes_v2_select", "engine_autorizacoes_v2_insert", "engine_autorizacoes_v2_revogar"],
-          triggers: ["engine_autorizacoes_v2_imutavel", "engine_autorizacoes_v2_sem_delete"],
-          indexes: ["engine_autorizacoes_v2_projeto_ativo"],
-        },
-      },
-      null,
-      2
-    ),
+    saidaAbsoluta,
+    JSON.stringify({ ...payload, proveniencia }, null, 2),
     "utf8"
   );
-  console.log(`\nentrada para o harness: ${path.relative(RAIZ, saida)}`);
+  console.log(`\nentrada para o harness: ${path.relative(RAIZ, saidaAbsoluta)}`);
 }
 console.log(`\n${passos.length} passos aprovados · ${artefatos.length} artefatos conferidos`);

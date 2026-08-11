@@ -1,129 +1,231 @@
-// Smoke TÉCNICO do provedor — sem uma linha de prosa.
+// Smoke tecnico do provedor. Sem --confirmar, faz somente o preflight local:
+// nao instancia o provedor, nao chama modelo e nao escreve arquivo.
 //
-// O que se quer saber é se o canal funciona: autentica, responde, devolve JSON
-// que casa com um schema, respeita timeout, classifica erro e contabiliza cota.
-// Nada disso precisa de literatura, e por isso a tarefa é um eco estruturado.
-//
-// NÃO chama o papel `escritor`, não usa contrato de skill e não toca projeto
-// nenhum. Escreve o resultado como entrada para o harness de evidência.
-//
-//   npx tsx scripts/smoke-provedor.ts --saida <arquivo.json>
+// Uso (a partir de worker/):
+//   npx tsx scripts/smoke-provedor.ts --saida ../.evidencias/provedor-input.json
+//   npx tsx scripts/smoke-provedor.ts --saida ../.evidencias/provedor-input.json --confirmar
 
-import "dotenv/config"; // CLAUDE_BIN vive no .env do worker
-import { writeFileSync } from "node:fs";
+import "dotenv/config";
+import { access, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ProvedorClaudeCli } from "../src/v2/provedor.js";
+import {
+  ErroProvedor,
+  ProvedorClaudeCli,
+  type ProvedorModelo,
+} from "../src/v2/provedor.js";
+import { criarProvenienciaEntrada } from "../src/v2/evidencia-externa.js";
+import { capturarHead } from "../src/v2/execucao.js";
+import { invalidarEvidenciaAnterior } from "../src/v2/gerador-evidencia.js";
 
-const AQUI = path.dirname(fileURLToPath(import.meta.url));
+const ARQUIVO = fileURLToPath(import.meta.url);
+const DIR_WORKER = path.resolve(path.dirname(ARQUIVO), "..");
+const RAIZ = path.resolve(DIR_WORKER, "..");
+const LIMITE_TIMEOUT_OBSERVADO_MS = 10_000;
 
-function arg(nome: string): string | undefined {
-  const i = process.argv.indexOf(nome);
-  return i >= 0 ? process.argv[i + 1] : undefined;
-}
-
-interface Passo {
+export interface PassoSmoke {
   nome: string;
-  comando?: string;
-  exit_code: number | null;
+  exit_code: 0 | 1;
   saida: string;
 }
 
-const passos: Passo[] = [];
-const registrar = (nome: string, ok: boolean, saida: string, comando?: string) => {
-  passos.push({ nome, comando, exit_code: ok ? 0 : 1, saida: saida.slice(0, 400) });
-  console.log(`[${ok ? "OK" : "FALHA"}] ${nome} — ${saida.slice(0, 120)}`);
-};
+export interface OpcoesSmoke {
+  confirmar: boolean;
+  saida: string;
+  cwd: string;
+  claudeBin: string;
+  modelo: string;
+  projectRef: string;
+}
 
-// `contextualizador` e o papel explicitamente PROIBIDO de gerar prosa — a
-// escolha honesta para um smoke que nao pode escrever literatura.
-const PAPEL = "contextualizador" as const;
-const provedor = new ProvedorClaudeCli(process.env.CLAUDE_BIN ?? "claude");
-// Modelo de RACIOCÍNIO, nunca o de prosa: o smoke mede o canal, não a escrita.
-const MODELO = process.env.SMOKE_MODELO ?? "claude-sonnet-5";
+function argumento(argv: string[], nome: string): string | undefined {
+  const indice = argv.indexOf(nome);
+  return indice >= 0 ? argv[indice + 1] : undefined;
+}
 
-// 1. Autenticação + disponibilidade + resposta estruturada mínima.
-const t0 = Date.now();
-let bruto = "";
-try {
-  const r = await provedor.chamar({
-    papel: PAPEL,
-    capacidade: "raciocinio",
-    modelo: MODELO,
-    prompt:
-      'Responda APENAS com este JSON, sem texto ao redor e sem markdown: ' +
-      '{"ok":true,"eco":"prontidao"}',
-    timeoutMs: 120_000,
+export function lerOpcoesSmoke(argv: string[], env = process.env, cwd = process.cwd()): OpcoesSmoke {
+  return {
+    confirmar: argv.includes("--confirmar"),
+    saida: argumento(argv, "--saida")?.trim() ?? "",
+    cwd: path.resolve(cwd),
+    claudeBin: env.CLAUDE_BIN?.trim() ?? "",
+    modelo: env.SMOKE_MODELO?.trim() || "claude-sonnet-5",
+    projectRef: env.SUPABASE_PROJECT_REF?.trim() ?? "",
+  };
+}
+
+export function validarPreflightSmoke(opcoes: OpcoesSmoke): string[] {
+  const erros: string[] = [];
+  if (opcoes.cwd !== DIR_WORKER) erros.push(`cwd deve ser ${DIR_WORKER}`);
+  if (!opcoes.saida) erros.push("--saida e obrigatorio");
+  if (!opcoes.claudeBin) erros.push("CLAUDE_BIN e obrigatorio");
+  if (!opcoes.modelo) erros.push("SMOKE_MODELO nao pode ser vazio");
+  if (!/^[a-z0-9][a-z0-9_-]*$/i.test(opcoes.projectRef)) erros.push("SUPABASE_PROJECT_REF valido e obrigatorio");
+  return erros;
+}
+
+function descricaoErro(erro: unknown): string {
+  if (erro instanceof ErroProvedor) return `${erro.name}:${erro.codigo}`;
+  return erro instanceof Error ? erro.name : typeof erro;
+}
+
+function registrar(passos: PassoSmoke[], nome: string, ok: boolean, saida: string): void {
+  passos.push({ nome, exit_code: ok ? 0 : 1, saida: saida.slice(0, 400) });
+}
+
+async function exigirErro(
+  acao: () => Promise<unknown>,
+  codigo: ErroProvedor["codigo"],
+  limiteMs?: number
+): Promise<{ ok: boolean; saida: string }> {
+  const inicio = Date.now();
+  try {
+    await acao();
+    return { ok: false, saida: `retornou sucesso; esperado ErroProvedor:${codigo}` };
+  } catch (erro) {
+    const duracaoMs = Date.now() - inicio;
+    const classeCorreta = erro instanceof ErroProvedor && erro.codigo === codigo;
+    const duracaoCorreta = limiteMs === undefined || duracaoMs <= limiteMs;
+    return {
+      ok: classeCorreta && duracaoCorreta,
+      saida: `erro=${descricaoErro(erro)}; duracao_ms=${duracaoMs}; limite_ms=${limiteMs ?? "na"}`,
+    };
+  }
+}
+
+async function invalidarSaidaAnterior(destino: string): Promise<string | null> {
+  const absoluto = path.resolve(destino);
+  const quarentena = `${absoluto}.invalidado-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  try {
+    await rename(absoluto, quarentena);
+    return quarentena;
+  } catch (erro) {
+    if ((erro as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw erro;
+  }
+}
+
+export async function executarSmoke(
+  opcoes: OpcoesSmoke,
+  criarProvedor: () => ProvedorModelo,
+  invalidarEvidenciaFinal: () => void
+): Promise<{ passos: PassoSmoke[]; quarentena: string | null }> {
+  const erros = validarPreflightSmoke(opcoes);
+  if (erros.length) throw new Error(`preflight recusado: ${erros.join("; ")}`);
+  if (!opcoes.confirmar) return { passos: [], quarentena: null };
+
+  await access(path.dirname(path.resolve(opcoes.saida)));
+  const head = capturarHead(RAIZ);
+  invalidarEvidenciaFinal();
+  // O input anterior deixa de parecer vigente antes da primeira chamada.
+  const quarentena = await invalidarSaidaAnterior(opcoes.saida);
+  const provedor = criarProvedor();
+  const passos: PassoSmoke[] = [];
+  const papel = "contextualizador" as const;
+  let bruto = "";
+
+  const inicio = Date.now();
+  try {
+    const resposta = await provedor.chamar({
+      papel,
+      capacidade: "raciocinio",
+      modelo: opcoes.modelo,
+      prompt: 'Responda APENAS com este JSON: {"ok":true,"eco":"prontidao"}',
+      timeoutMs: 120_000,
+    });
+    bruto = resposta.texto ?? "";
+    registrar(passos, "provedor respondeu", true, `duracao_ms=${Date.now() - inicio}`);
+    registrar(
+      passos,
+      "modelo executado confere",
+      resposta.modeloExecutado === opcoes.modelo,
+      `solicitado=${opcoes.modelo}; executado=${resposta.modeloExecutado ?? "ausente"}`
+    );
+  } catch (erro) {
+    registrar(passos, "provedor respondeu", false, `erro=${descricaoErro(erro)}; duracao_ms=${Date.now() - inicio}`);
+  }
+
+  try {
+    const objeto = JSON.parse(bruto) as { ok?: unknown; eco?: unknown };
+    registrar(
+      passos,
+      "schema minimo valido",
+      objeto.ok === true && objeto.eco === "prontidao",
+      `ok=${String(objeto.ok)}; eco=${String(objeto.eco)}`
+    );
+  } catch (erro) {
+    registrar(passos, "schema minimo valido", false, `erro=${descricaoErro(erro)}`);
+  }
+
+  const timeout = await exigirErro(
+    () => provedor.chamar({ papel, capacidade: "raciocinio", modelo: opcoes.modelo, prompt: "{}", timeoutMs: 1 }),
+    "PROVEDOR_TIMEOUT",
+    LIMITE_TIMEOUT_OBSERVADO_MS
+  );
+  registrar(passos, "timeout classificado e limitado", timeout.ok, timeout.saida);
+
+  const configuracao = await exigirErro(
+    () => provedor.chamar({
+      papel,
+      capacidade: "raciocinio",
+      modelo: "modelo-inexistente-smoke",
+      prompt: "{}",
+      timeoutMs: 60_000,
+    }),
+    "PROVEDOR_FALHOU"
+  );
+  registrar(passos, "modelo invalido classificado", configuracao.ok, configuracao.saida);
+
+  if (passos.some((passo) => passo.exit_code !== 0)) {
+    // Nenhum input novo e gravado quando a rodada falha.
+    throw new Error(`smoke reprovado: ${passos.filter((passo) => passo.exit_code !== 0).map((passo) => passo.nome).join(", ")}`);
+  }
+
+  const payload = {
+    tipo: "provedor_real" as const,
+    ambiente: "producao",
+    supabase_project_ref: opcoes.projectRef,
+    project_id: "nenhum-smoke-tecnico",
+    executor_ref: "provider-smoke/v2",
+    caminhosLimpeza: ["worker/src/v2", "worker/scripts/smoke-provedor.ts"],
+    chamadas_modelo: 3,
+    prosa_gerada: false,
+    passos,
+  };
+  const documento = {
+    ...payload,
+    proveniencia: criarProvenienciaEntrada(payload, {
+      produtor: "worker/scripts/smoke-provedor.ts",
+      head_commit: head,
+    }),
+  };
+  const destino = path.resolve(opcoes.saida);
+  const temporario = `${destino}.tmp-${process.pid}`;
+  await writeFile(temporario, JSON.stringify(documento, null, 2), "utf8");
+  await rename(temporario, destino);
+  return { passos, quarentena };
+}
+
+async function main(): Promise<void> {
+  const opcoes = lerOpcoesSmoke(process.argv.slice(2));
+  const erros = validarPreflightSmoke(opcoes);
+  if (erros.length) throw new Error(`preflight recusado: ${erros.join("; ")}`);
+  if (!opcoes.confirmar) {
+    console.log("PREFLIGHT_SMOKE_OK; CHAMADAS_MODELO=0; ARQUIVOS_ESCRITOS=0");
+    console.log("use --confirmar para autorizar exatamente 3 chamadas tecnicas sem prosa");
+    return;
+  }
+  const resultado = await executarSmoke(
+    opcoes,
+    () => new ProvedorClaudeCli(opcoes.claudeBin),
+    () => invalidarEvidenciaAnterior(RAIZ, "provedor_real")
+  );
+  console.log(`SMOKE_PROVEDOR_OK; PASSOS=${resultado.passos.length}; CHAMADAS_MODELO=3; PROSA_GERADA=0`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === ARQUIVO) {
+  await main().catch((erro) => {
+    console.error(erro instanceof Error ? erro.message : String(erro));
+    process.exitCode = 1;
   });
-  bruto = r.texto ?? "";
-  registrar("autenticacao e disponibilidade do provedor", true, `respondeu em ${Date.now() - t0}ms`, `${MODELO} (raciocinio)`);
-  registrar(
-    "modelo executado e o solicitado",
-    r.modeloExecutado === MODELO,
-    `solicitado=${MODELO} executado=${r.modeloExecutado ?? "nao informado"}`
-  );
-} catch (e) {
-  registrar("autenticacao e disponibilidade do provedor", false, e instanceof Error ? e.message : String(e));
 }
-
-// 2. Schema: a resposta precisa ser JSON com as chaves pedidas.
-try {
-  const m = /\{[\s\S]*\}/.exec(bruto);
-  const obj = JSON.parse(m?.[0] ?? "null") as { ok?: boolean; eco?: string };
-  registrar(
-    "resposta estruturada valida contra schema minimo",
-    obj?.ok === true && obj?.eco === "prontidao",
-    `ok=${String(obj?.ok)} eco=${String(obj?.eco)}`
-  );
-} catch (e) {
-  registrar("resposta estruturada valida contra schema minimo", false, `JSON invalido: ${e instanceof Error ? e.message : String(e)}`);
-}
-
-// 3. Timeout: um limite impossível tem de ABORTAR, não pendurar.
-const t1 = Date.now();
-try {
-  await provedor.chamar({ papel: PAPEL, capacidade: "raciocinio", modelo: MODELO, prompt: "diga ok", timeoutMs: 1 });
-  registrar("timeout aborta a chamada", false, "a chamada retornou apesar do timeout de 1ms");
-} catch {
-  registrar("timeout aborta a chamada", true, `abortou em ${Date.now() - t1}ms`);
-}
-
-// 4. Erro de configuração é classificado, não engolido.
-try {
-  await provedor.chamar({
-    papel: PAPEL,
-    capacidade: "raciocinio",
-    modelo: "modelo-que-nao-existe-xyz",
-    prompt: "ok",
-    timeoutMs: 60_000,
-  });
-  registrar("modelo invalido e recusado", false, "a chamada passou com modelo inexistente");
-} catch (e) {
-  registrar("modelo invalido e recusado", true, `classificado: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`);
-}
-
-const saida = arg("--saida");
-if (saida) {
-  writeFileSync(
-    saida,
-    JSON.stringify(
-      {
-        tipo: "provedor_real",
-        ambiente: "producao",
-        supabase_project_ref: process.env.SUPABASE_PROJECT_REF ?? "dzgbatsecbkjmucmigjv",
-        project_id: "nenhum-smoke-tecnico",
-        executor_ref: "owner-atelier-livros",
-        caminhosLimpeza: ["worker/src/v2"],
-        passos,
-      },
-      null,
-      2
-    ),
-    "utf8"
-  );
-  console.log(`\nentrada para o harness: ${path.relative(path.resolve(AQUI, "..", ".."), saida)}`);
-}
-
-const falhas = passos.filter((p) => p.exit_code !== 0).length;
-console.log(`\n${passos.length - falhas}/${passos.length} passos aprovados`);
-process.exit(falhas ? 1 : 0);

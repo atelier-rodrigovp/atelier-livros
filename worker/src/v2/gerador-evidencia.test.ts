@@ -77,7 +77,7 @@ function opcoesBase(over: Record<string, unknown> = {}) {
     caminhosLimpeza: ["a.txt"],
     passos: [passoOk("upload"), passoOk("download")],
     introspectar: async () => introspeccao,
-    baixarArtefatos: async () => [{ nome: "estrutura.json", hash: "h1", bytes: 812 }],
+    baixarArtefatos: async () => [{ nome: "estrutura.json", hash: "a".repeat(64), bytes: 812 }],
     agora: () => "2026-07-28T12:00:00.000Z",
     ...over,
   };
@@ -99,7 +99,7 @@ describe("execução aprovada gera evidência válida", () => {
   });
 
   it("o hash do schema remoto NÃO é o hash das fontes locais", async () => {
-    const r = await gerarEvidencia(opcoesBase());
+    const r = await gerarEvidencia(opcoesBase({ tipo: "migracoes_remotas", baixarArtefatos: undefined }));
     expect(r.evidencia.remoto?.remote_schema_hash).toBe(hashIntrospeccao(introspeccao));
     expect(r.evidencia.remoto?.remote_schema_hash).not.toBe(FP.migrations_source_hash);
   });
@@ -132,7 +132,24 @@ describe("execução que não aprova NÃO produz arquivo", () => {
   });
 
   it("tipo que toca o banco sem introspecção aborta", async () => {
-    await expect(gerarEvidencia(opcoesBase({ introspectar: undefined }))).rejects.toThrow(/introspecção/);
+    await expect(gerarEvidencia(opcoesBase({ tipo: "migracoes_remotas", introspectar: undefined, baixarArtefatos: undefined }))).rejects.toThrow(/introspecção/);
+  });
+
+  it("falha atual remove evidência verde anterior", async () => {
+    const destino = path.join(repo, DIR_EVIDENCIAS, "integracao_real.json");
+    await gerarEvidencia(opcoesBase());
+    expect(existsSync(destino)).toBe(true);
+    const passos = [{ nome: "download", executar: () => ({ exit_code: 2, saida: "falhou" }) }];
+    await expect(gerarEvidencia(opcoesBase({ passos }))).rejects.toThrow(ErroGerador);
+    expect(existsSync(destino)).toBe(false);
+  });
+
+  it("campo estruturado com controle é recusado antes de gravar", async () => {
+    await expect(gerarEvidencia(opcoesBase({ executor_ref: "owner\nforjado" }))).rejects.toThrow(/executor_ref/);
+  });
+
+  it("hash de artefato que não é SHA-256 é recusado", async () => {
+    await expect(gerarEvidencia(opcoesBase({ baixarArtefatos: async () => [{ nome: "x", hash: "declarado", bytes: 1 }] }))).rejects.toThrow(/SHA-256/);
   });
 
   it("papeis_reais sem consulta do ledger aborta", async () => {
@@ -168,7 +185,7 @@ describe("JSON artesanal não certifica", () => {
     fingerprints: FP,
     remoto: { ...introspeccao, remote_schema_hash: "x" },
     passos: [],
-    artefatos: [{ nome: "x.md", hash: "h", bytes: 10 }],
+    artefatos: [{ nome: "x.md", hash: "a".repeat(64), bytes: 10 }],
     erros: [],
     resultado: "aprovado",
   };
@@ -214,10 +231,11 @@ describe("JSON artesanal não certifica", () => {
   it("remote_schema_hash copiado das fontes locais é denunciado", () => {
     const ev = {
       ...artesanal,
+      tipo: "migracoes_remotas" as const,
       passos: [{ passo: "u", exit_code: 0, resultado: "aprovado", log: "ok" }],
       remoto: { ...introspeccao, remote_schema_hash: FP.migrations_source_hash },
     };
-    const r = validarEvidencia(ev, ESPERADO);
+    const r = validarEvidencia(ev, { ...ESPERADO, tipo: "migracoes_remotas" });
     expect(r.valida).toBe(false);
     expect(r.motivos.join(" ")).toContain("não houve introspecção real");
   });

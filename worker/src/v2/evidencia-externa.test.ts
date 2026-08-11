@@ -8,6 +8,8 @@ import {
   TIPOS_COM_ARTEFATO,
   TIPOS_COM_REMOTO,
   hashIntrospeccao,
+  criarProvenienciaEntrada,
+  validarProvenienciaEntrada,
   validarEvidencia,
   type EsperadoEvidencia,
   type EvidenciaExterna,
@@ -55,7 +57,7 @@ function evidencia(over: Partial<EvidenciaExterna> = {}): EvidenciaExterna {
     fingerprints: { ...FP },
     remoto: { ...introspeccao, remote_schema_hash: hashIntrospeccao(introspeccao) },
     passos: [{ passo: "upload ao Storage", comando: "node subir.mjs", exit_code: 0, resultado: "aprovado", log: "200 OK" }],
-    artefatos: [{ nome: "estrutura.json", hash: "h-estrutura", bytes: 812 }],
+    artefatos: [{ nome: "estrutura.json", hash: "a".repeat(64), bytes: 812 }],
     erros: [],
     resultado: "aprovado",
     ...over,
@@ -102,12 +104,13 @@ describe("evidência completa e atual", () => {
     const semColunas = { ...introspeccao, columns: [], constraints: [] };
     const resultado = validarEvidencia(
       evidencia({
+        tipo: "migracoes_remotas",
         remoto: {
           ...semColunas,
           remote_schema_hash: hashIntrospeccao(semColunas),
         },
       }),
-      ESPERADO
+      { ...ESPERADO, tipo: "migracoes_remotas" }
     );
     expect(resultado.valida).toBe(false);
     expect(resultado.motivos).toContain("nenhuma coluna observada");
@@ -253,8 +256,8 @@ describe("hash local não passa por schema remoto", () => {
 
   it("remote_schema_hash igual ao das fontes locais é denunciado", () => {
     const r = validarEvidencia(
-      evidencia({ remoto: { ...introspeccao, remote_schema_hash: FP.migrations_source_hash } }),
-      ESPERADO
+      evidencia({ tipo: "migracoes_remotas", remoto: { ...introspeccao, remote_schema_hash: FP.migrations_source_hash } }),
+      { ...ESPERADO, tipo: "migracoes_remotas" }
     );
     expect(r.valida).toBe(false);
     expect(r.motivos.join(" ")).toContain("não houve introspecção real");
@@ -262,8 +265,8 @@ describe("hash local não passa por schema remoto", () => {
 
   it("introspecção sem policy ou trigger observados não certifica RLS", () => {
     const r = validarEvidencia(
-      evidencia({ remoto: { ...introspeccao, policies: [], triggers: [], remote_schema_hash: "h" } }),
-      ESPERADO
+      evidencia({ tipo: "migracoes_remotas", remoto: { ...introspeccao, policies: [], triggers: [], remote_schema_hash: "h" } }),
+      { ...ESPERADO, tipo: "migracoes_remotas" }
     );
     expect(r.valida).toBe(false);
     expect(r.motivos.join(" ")).toContain("policy");
@@ -271,8 +274,8 @@ describe("hash local não passa por schema remoto", () => {
 
   it("nenhuma migration observada como aplicada não certifica", () => {
     const r = validarEvidencia(
-      evidencia({ remoto: { ...introspeccao, migrations_applied: [], remote_schema_hash: "h" } }),
-      ESPERADO
+      evidencia({ tipo: "migracoes_remotas", remoto: { ...introspeccao, migrations_applied: [], remote_schema_hash: "h" } }),
+      { ...ESPERADO, tipo: "migracoes_remotas" }
     );
     expect(r.valida).toBe(false);
   });
@@ -288,7 +291,7 @@ describe("download precisa provar o que baixou", () => {
   });
 
   it("artefato com 0 byte é download que não aconteceu", () => {
-    const r = validarEvidencia(evidencia({ artefatos: [{ nome: "x.md", hash: "h", bytes: 0 }] }), ESPERADO);
+    const r = validarEvidencia(evidencia({ artefatos: [{ nome: "x.md", hash: "a".repeat(64), bytes: 0 }] }), ESPERADO);
     expect(r.valida).toBe(false);
     expect(r.motivos.join(" ")).toContain("0 byte");
   });
@@ -296,6 +299,48 @@ describe("download precisa provar o que baixou", () => {
   it("artefato sem hash não prova conteúdo", () => {
     const r = validarEvidencia(evidencia({ artefatos: [{ nome: "x.md", hash: "", bytes: 10 }] }), ESPERADO);
     expect(r.valida).toBe(false);
+  });
+});
+
+describe("proveniência factual da entrada", () => {
+  const head = "b".repeat(40);
+  const agora = "2026-08-11T12:00:00.000Z";
+  const payload = {
+    tipo: "provedor_real" as const,
+    passos: [{ nome: "smoke", exit_code: 0, saida: "ok" }],
+  };
+
+  it("aceita envelope emitido pelo produtor autorizado e conteúdo intacto", () => {
+    const proveniencia = criarProvenienciaEntrada(payload, {
+      produtor: "worker/scripts/smoke-provedor.ts",
+      head_commit: head,
+      agora,
+      execucao_id: "11111111-1111-4111-8111-111111111111",
+    });
+    expect(validarProvenienciaEntrada(payload, proveniencia, { head_commit: head, agora })).toEqual({ valida: true, motivos: [] });
+  });
+
+  it("recusa payload alterado depois da execução", () => {
+    const proveniencia = criarProvenienciaEntrada(payload, {
+      produtor: "worker/scripts/smoke-provedor.ts",
+      head_commit: head,
+      agora,
+      execucao_id: "11111111-1111-4111-8111-111111111111",
+    });
+    const adulterado = { ...payload, passos: [{ nome: "smoke", exit_code: 0, saida: "inventado" }] };
+    expect(validarProvenienciaEntrada(adulterado, proveniencia, { head_commit: head, agora }).motivos.join(" ")).toContain("input_sha256");
+  });
+
+  it("recusa produtor errado, HEAD antigo e execução velha", () => {
+    const proveniencia = criarProvenienciaEntrada(payload, {
+      produtor: "worker/scripts/v2-materializar-documentos.ts",
+      head_commit: "c".repeat(40),
+      agora: "2026-08-10T00:00:00.000Z",
+      execucao_id: "11111111-1111-4111-8111-111111111111",
+    });
+    const r = validarProvenienciaEntrada(payload, proveniencia, { head_commit: head, agora });
+    expect(r.valida).toBe(false);
+    expect(r.motivos.join(" ")).toMatch(/produtor|HEAD|atual/);
   });
 });
 
