@@ -55,7 +55,7 @@ Segredos: o front só conhece `anon key`; a `service_role` e o login do Claude f
 Há mais tipos no despacho (`worker/src/jobs.ts`) — entre eles `refinar_fundacao`,
 `criar_volumes`, `gerar_capas_opcoes`, `compor_capas`, `entrevistar`,
 `aceitar_excecao_qualidade`, `gerar_post_social` — e dois **exclusivos da V2**:
-`laboratorio` (regressão com avaliação cega) e `canario_voz` (cena curta de amostra da
+`laboratorio_v2` (regressão com avaliação cega) e `canario_voz` (cena curta de amostra da
 voz, antes da fundação).
 
 ## Setup (resumo — detalhes em `SETUP-CREDENCIAIS.md`)
@@ -141,6 +141,12 @@ python tools/test_quality_parity.py      # paridade TS ↔ Python dos detectores
 npm run test:migrations                  # manifesto/ordem, sem banco e sem rede
 ```
 Não documente contagem fixa de testes — reporte a saída atual do comando.
+
+## Estado, prontidão e deploy
+
+A fonte curta e canônica do checkout é [`docs/ESTADO-LOCAL.md`](docs/ESTADO-LOCAL.md); o histórico verificável da rodada fica em [`docs/MELHORIA-SISTEMA-LEDGER.md`](docs/MELHORIA-SISTEMA-LEDGER.md). `PRODUCT.md` registra a verdade durável do produto e `DESIGN.md`, o sistema visual papel/tinta/bronze.
+
+O deploy continua sendo uma operação manual/autorizada: valide o checkout local, confira as evidências externas atuais, aplique migrations conforme [`docs/runbook-migrations.md`](docs/runbook-migrations.md) e só então siga o workflow de GitHub Pages já existente. Os comandos locais não aplicam SQL, não publicam artefatos e não substituem certificado de release. Canários, capítulos e prova literária não fazem parte da verificação de sistema desta rodada.
 
 ## Amazon/KDP
 Sem API: a plataforma **gera o pacote** (sinopse, descrição HTML, 7 keywords, 3
