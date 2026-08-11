@@ -112,3 +112,11 @@ test("falha se instalação nova depende de migration opcional", () => {
   assert.equal(result.ok, false);
   assert.match(result.errors.join("\n"), /instalação nova depende de migration não aplicada/);
 });
+
+test("runbook exige transação explícita e rollback por arquivo", async () => {
+  const runbook = await readFile(path.join(root, "docs", "runbook-migrations.md"), "utf8");
+  assert.match(runbook, /Cada arquivo deve rodar em sua própria transação explícita/);
+  assert.match(runbook, /begin;/);
+  assert.match(runbook, /commit;/);
+  assert.match(runbook, /execute `rollback;`/);
+});

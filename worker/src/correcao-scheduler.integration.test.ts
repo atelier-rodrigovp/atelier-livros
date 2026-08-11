@@ -27,7 +27,10 @@ function fakeClaimClient(tabela: Map<string, Row>) {
       if (!row || row.status !== "queued") return { data: [], error: null };
       row.status = "running";
       row.locked_by = String(args.p_worker);
-      return { data: [{ ...row }], error: null };
+      return {
+        data: [{ tipo: "escrever_livro", payload: {}, edition_id: null, ...row }],
+        error: null,
+      };
     },
   };
 }

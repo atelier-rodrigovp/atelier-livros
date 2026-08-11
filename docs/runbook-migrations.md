@@ -52,8 +52,10 @@ manifesto, rode o teste e então mantenha a documentação sincronizada.
 2. Crie o usuário de uso próprio no Auth e desative signups.
 3. Crie os buckets privados `manuscritos`, `epubs`, `capas`, `pacotes` e `autores`.
 4. No SQL Editor, aplique manualmente somente os dez itens `APLICAR`, um por vez e na
-   ordem canônica. O item `PULAR producao.sql` não faz parte do bootstrap. Pare no
-   primeiro erro; não pule adiante.
+   ordem canônica. **Cada arquivo deve rodar em sua própria transação explícita**:
+   selecione `begin;`, o conteúdo integral do arquivo e `commit;` na mesma execução.
+   O item `PULAR producao.sql` não faz parte do bootstrap. Pare no primeiro erro; não
+   pule adiante.
 5. Não execute o seed comentado de `engine_v2_autorizacoes.sql`. Autorizações são dados
    deliberados e exigem decisão separada do autor.
 6. Faça os pós-checks abaixo antes de iniciar o worker.
@@ -147,8 +149,16 @@ efetivamente aplicadas e dados reais continuam não comprovados até inspeção 
 ## Falha e rollback
 
 - Pare no primeiro erro. Não aplique dependentes de uma migration que falhou.
-- Se o SQL Editor estiver em uma transação explícita e o erro ainda não tiver sido
-  confirmado, use `rollback;`. Não presuma transação entre execuções separadas do editor.
+- Todo arquivo deve usar o envelope abaixo na mesma execução do SQL Editor. Se qualquer
+  statement falhar, a transação fica abortada: execute `rollback;`, corrija a causa e
+  repita o arquivo inteiro. Nunca execute `commit;` depois de um erro e não presuma
+  transação entre execuções separadas do editor.
+
+  ```sql
+  begin;
+  -- conteúdo integral de exatamente um arquivo APLICAR
+  commit;
+  ```
 - Prefira corrigir a causa e reaplicar a migration aditiva. Não use os `DROP TABLE`
   comentados em `engine_v2.sql` como rollback operacional: eles apagam estado e histórico.
 - `engine_v2_fluxo.sql` recria uma constraint; se o preflight encontrar dados inválidos,
