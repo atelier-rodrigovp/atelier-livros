@@ -1,24 +1,11 @@
 import { QualityBlockedError } from "../job-errors.js";
-import { InfrastructureRetryError } from "../job-errors.js";
 import { decidePublication, type PublicationEvidence } from "../publication-gate.js";
-import { comRetrySb } from "../retry.js";
-import { sb } from "../supabase.js";
-import { cacheControlUpload } from "../storage-cache.js";
 import {
   executePublicationTransaction,
   type PublicationFile,
   type PublicationManifest,
   type PublicationTransactionIO,
 } from "../publication-transaction.js";
-
-export async function uploadPublicationBytes(bucket: string, key: string, bytes: Buffer, file: PublicationFile): Promise<void> {
-  const contentType = file.kind === "epub" ? "application/epub+zip" : "text/markdown; charset=utf-8";
-  const { error } = await comRetrySb(
-    () => sb.storage.from(bucket).upload(key, bytes, { contentType, cacheControl: cacheControlUpload(bucket), upsert: true }),
-    { tentativas: 5, rotulo: `upload ${bucket}/${key}` },
-  );
-  if (error) throw new InfrastructureRetryError("supabase-storage", `upload ${bucket}/${key}: ${error.message}`);
-}
 
 export async function publicationFilesFromChapters(input: {
   chapters: Array<{ numero: number; file: string }>;

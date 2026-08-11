@@ -67,7 +67,8 @@ import {
   expectedChapterCount,
   verifyInstalledSkillManifest,
 } from "./jobs/publication-evidence.js";
-import { publishVerified, snapshotPublication, uploadPublicationBytes } from "./jobs/publication.js";
+import { publishVerified, snapshotPublication } from "./jobs/publication.js";
+import { uploadPublicationBytes } from "./jobs/publication-storage.js";
 import { advanceEditionStatus, type EditionStatus } from "./state-machine.js";
 import { classifyRunnerOutcome } from "./runner-outcome.js";
 import {
