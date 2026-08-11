@@ -23,6 +23,7 @@ import {
   CLAUDE_BIN,
   WORK_DIR,
   CLAUDE_PERMISSION_MODE,
+  type RunResult,
 } from "./lib.js";
 import { normalizarModelosAgentes } from "./modelos-agentes.js";
 import { normalizarVozRegra4 } from "./voz-regra4.js";
@@ -77,14 +78,20 @@ import {
 } from "./entrevista.js";
 import { concluirCorrecoesAprovadas, resumoCorrecaoDoDisco } from "./correcao-fluxo.js";
 import { markDeterministicDetectorApproved, shouldGenerateFoundation } from "./reconciliacao-legada.js";
+import {
+  decodeJob,
+  decodeRunnerState,
+  decodeStoredProgress,
+  errorMessage,
+  optionalRecord,
+  requireRecord,
+  stringArray,
+  type Job,
+  type JobOf,
+  type RunnerState,
+} from "./jobs/contracts.js";
 
-export interface Job {
-  id: string;
-  tipo: string;
-  payload: any;
-  project_id: string | null;
-  edition_id: string | null;
-}
+export type { Job } from "./jobs/contracts.js";
 export type Heartbeat = (extra?: Record<string, unknown>) => Promise<void>;
 
 // Diretório das skills (derivado do RUNNER_PATH: .../skills/livro-do-zero-ao-epub/assets/livro_runner.py)
@@ -200,7 +207,7 @@ async function getEdition(id: string) {
 // Resumo humano e curto do progresso (linha autoexplicativa na UI, persiste mesmo
 // depois de concluído). Derivado dos campos crus por fase; conservador — devolve
 // undefined quando não reconhece a fase, e aí a UI cai para detalheProgresso/tipoLabel.
-function resumoProgresso(p: Record<string, any>): string | undefined {
+function resumoProgresso(p: Record<string, unknown>): string | undefined {
   const fase = p.fase ? String(p.fase) : "";
   const cap = p.cap_atual != null && p.total ? `cap ${p.cap_atual}/${p.total}` : null;
   const idiomas = Array.isArray(p.idiomas) ? p.idiomas.map((x: unknown) => String(x).toUpperCase()).join(", ") : null;
@@ -238,12 +245,16 @@ function resumoProgresso(p: Record<string, any>): string | undefined {
     default: return undefined;
   }
 }
-async function setProgress(jobId: string, progresso: Record<string, unknown>) {
+export async function setProgress(jobId: string, progresso: Record<string, unknown>) {
   // Merge explícito: metadados de reconciliação, correção e rollback não podem
   // desaparecer quando uma fase posterior atualiza apenas poucos campos.
-  const { data: atual } = await sb.from("jobs").select("progresso").eq("owner", OWNER).eq("id", jobId).maybeSingle();
-  const mesclado = { ...(((atual as any)?.progresso as Record<string, unknown>) ?? {}), ...progresso };
-  const resumo = resumoProgresso(mesclado as Record<string, any>);
+  const leitura = await comRetrySb(
+    () => sb.from("jobs").select("progresso").eq("owner", OWNER).eq("id", jobId).maybeSingle(),
+    { tentativas: 3, baseMs: 500, rotulo: "leitura do progresso" }
+  );
+  const anterior = decodeStoredProgress(leitura.data, leitura.error);
+  const mesclado = { ...anterior, ...progresso };
+  const resumo = resumoProgresso(mesclado);
   const comResumo = resumo ? { ...mesclado, resumo } : mesclado;
   // Update idempotente com retry curto; ao esgotar, LOGA e segue (progresso é
   // cosmético — o poller de 20s corrige no tick seguinte; antes era perda muda).
@@ -263,18 +274,18 @@ async function gravarTelemetriaProjeto(projectId: string): Promise<void> {
     // no progresso deste projeto — sinal de throughput desperdiçado.
     const { data: js } = await sb.from("jobs").select("erro").eq("owner", OWNER)
       .eq("project_id", projectId).eq("tipo", "escrever_livro").limit(50);
-    const pausas = (js ?? []).filter((j: any) => /não avançou neste run|nao avancou neste run/i.test(String(j.erro ?? ""))).length;
+    const pausas = (js ?? []).filter((j) => /não avançou neste run|nao avancou neste run/i.test(String(optionalRecord(j).erro ?? ""))).length;
     const tel = await coletarTelemetria(dir, { pausasFalsoLimite: pausas });
     if (!tel) return;
     const { data: ex } = await sb.from("jobs").select("id").eq("owner", OWNER)
       .eq("project_id", projectId).eq("tipo", "telemetria").limit(1);
     if (ex?.length) {
-      await sb.from("jobs").update({ payload: tel }).eq("owner", OWNER).eq("id", (ex[0] as any).id);
+      await sb.from("jobs").update({ payload: tel }).eq("owner", OWNER).eq("id", requireRecord(ex[0], "telemetria existente").id);
     } else {
       await sb.from("jobs").insert({ owner: OWNER, project_id: projectId, tipo: "telemetria", status: "paused", payload: tel });
     }
-  } catch (e: any) {
-    console.warn(`[telemetria] projeto ${projectId}: ${String(e?.message ?? e).slice(0, 200)}`);
+  } catch (e: unknown) {
+    console.warn(`[telemetria] projeto ${projectId}: ${errorMessage(e).slice(0, 200)}`);
   }
 }
 async function ensureEdition(projectId: string, idioma: string, isOrigem: boolean, status = "pendente") {
@@ -283,11 +294,12 @@ async function ensureEdition(projectId: string, idioma: string, isOrigem: boolea
   if (existingError) throw new Error("erro ao localizar edição: " + existingError.message);
   if (existing) {
     // Nunca rebaixa uma edição pronta e nunca a promove por mero efeito colateral.
-    const atual = String((existing as any).status ?? "pendente") as EditionStatus;
+    const existingRow = requireRecord(existing, "edição existente");
+    const atual = String(existingRow.status ?? "pendente") as EditionStatus;
     const next = advanceEditionStatus(atual, status as EditionStatus);
-    if (next !== atual || Boolean((existing as any).is_origem) !== isOrigem) {
+    if (next !== atual || Boolean(existingRow.is_origem) !== isOrigem) {
       const { data, error } = await sb.from("editions").update({ status: next, is_origem: isOrigem })
-        .eq("owner", OWNER).eq("id", (existing as any).id).select().single();
+        .eq("owner", OWNER).eq("id", existingRow.id).select().single();
       if (error) throw new Error("erro ao atualizar edição: " + error.message);
       return data;
     }
@@ -307,10 +319,11 @@ async function ensureEdition(projectId: string, idioma: string, isOrigem: boolea
 }
 
 // ---- briefing.md a partir do projects.briefing ----------------------------
-function renderBriefing(proj: any): string {
-  const b = proj.briefing || {};
-  const p = b.protagonista || {};
-  const L = (v: any) => (v == null || v === "" ? "" : String(v));
+function renderBriefing(projectValue: unknown): string {
+  const proj = requireRecord(projectValue, "projeto do briefing");
+  const b = optionalRecord(proj.briefing);
+  const p = optionalRecord(b.protagonista);
+  const L = (v: unknown) => (v == null || v === "" ? "" : String(v));
   return `# Briefing do Livro
 
 ## Ideia central
@@ -329,7 +342,7 @@ ${L(b.genero ?? proj.genero)}
 ${L(b.antagonista)}
 
 ## Elenco (nº de personagens nomeados por papel)
-${(() => { const pe = b.personagens || {}; const parts = []; if (pe.protagonistas) parts.push(`protagonistas: ${pe.protagonistas}`); if (pe.antagonistas) parts.push(`antagonistas: ${pe.antagonistas}`); if (pe.apoio) parts.push(`apoio: ${pe.apoio}`); return parts.length ? parts.join("; ") + ". Cada personagem de apoio deve carregar um FIO/subtrama próprio (densidade por entrelaçamento)." : L(b.personagens); })()}
+${(() => { const pe = optionalRecord(b.personagens); const parts = []; if (pe.protagonistas) parts.push(`protagonistas: ${pe.protagonistas}`); if (pe.antagonistas) parts.push(`antagonistas: ${pe.antagonistas}`); if (pe.apoio) parts.push(`apoio: ${pe.apoio}`); return parts.length ? parts.join("; ") + ". Cada personagem de apoio deve carregar um FIO/subtrama próprio (densidade por entrelaçamento)." : L(b.personagens); })()}
 
 ## Série / saga
 ${b.serie ? `Série "${b.serie}" — ${L(b.serie_total) || "?"} livros no total; este é o volume ${L(b.volume) || proj.volume || 1}. IMPORTANTE: planeje arcos e subtramas que ATRAVESSEM os ${L(b.serie_total) || "N"} livros (não resolva tudo neste volume); cast e fios devem sustentar a saga inteira.` : "Livro único."}
@@ -363,11 +376,11 @@ ${L(b.final)}
 `;
 }
 
-async function readState(dir: string): Promise<any | null> {
+async function readState(dir: string): Promise<RunnerState | null> {
   const t = await readText(path.join(dir, "ESTADO_LIVRO.json"));
   if (!t) return null;
   try {
-    return JSON.parse(t);
+    return decodeRunnerState(JSON.parse(t));
   } catch {
     return null;
   }
@@ -399,7 +412,7 @@ async function temFundacaoAtelier(dir: string): Promise<boolean> {
 // ===========================================================================
 // ping — smoke test (FASE 0)
 // ===========================================================================
-async function ping(job: Job) {
+async function ping(job: JobOf<"ping">) {
   await setProgress(job.id, { fase: "PING", recebido_em: new Date().toISOString(), payload: job.payload ?? {} });
 }
 
@@ -407,13 +420,13 @@ async function ping(job: Job) {
 // entrevistar — 1 turno da entrevista do arquiteto-de-enredo (perguntas com
 // recomendação) a partir de uma ideia única; valida e, ao fim, dispara criar_fundacao.
 // ===========================================================================
-async function entrevistar(job: Job, hb?: Heartbeat) {
+async function entrevistar(job: JobOf<"entrevistar">, hb?: Heartbeat) {
   const proj = await getProject(job.project_id!);
   const dir = projDir(job.project_id!);
   await mkdir(dir, { recursive: true });
   const briefing = proj.briefing || {};
   const idea = briefing.ideia_central || briefing.idea || proj.titulo || "";
-  const qa: any[] = Array.isArray(briefing.qa) ? briefing.qa : [];
+  const qa = Array.isArray(briefing.qa) ? briefing.qa.map((item: unknown) => optionalRecord(item)) : [];
   await hb?.({ fase: "ENTREVISTA", turnos: qa.length });
 
   const forcarConclusao = qa.length >= 12; // teto rígido: ~4 blocos (encerra a AUTOMAÇÃO; nunca aprova sozinho)
@@ -454,8 +467,8 @@ async function entrevistar(job: Job, hb?: Heartbeat) {
       ...b,
       idea,
       qa,
-      ...((briefing as any).decisoes_autor !== undefined ? { decisoes_autor: (briefing as any).decisoes_autor } : {}),
-      ...((briefing as any).canario_voz !== undefined ? { canario_voz: (briefing as any).canario_voz } : {}),
+      ...(briefing.decisoes_autor !== undefined ? { decisoes_autor: briefing.decisoes_autor } : {}),
+      ...(briefing.canario_voz !== undefined ? { canario_voz: briefing.canario_voz } : {}),
       ...(decisaoSkill.sugestaoDivergente
         ? { skill_sugerida_pela_entrevista: decisaoSkill.sugestaoDivergente }
         : {}),
@@ -585,7 +598,7 @@ async function corrigirEAvaliarFundacao(
 // ===========================================================================
 // criar_fundacao — skill arquiteto-de-enredo (não interativo) -> fundação no disco
 // ===========================================================================
-async function criarFundacao(job: Job, hb?: Heartbeat) {
+async function criarFundacao(job: JobOf<"criar_fundacao">, hb?: Heartbeat) {
   const proj = await getProject(job.project_id!);
   const dir = projDir(job.project_id!);
   const reconciliacaoLegada = !shouldGenerateFoundation(job.payload);
@@ -696,7 +709,7 @@ async function criarFundacao(job: Job, hb?: Heartbeat) {
 // refinar_fundacao — melhora a fundação EXISTENTE conforme instruções do autor
 // (ex.: mais personagens, subtramas, arcos de série), sem reescrever do zero.
 // ===========================================================================
-async function refinarFundacao(job: Job, hb?: Heartbeat) {
+async function refinarFundacao(job: JobOf<"refinar_fundacao">, hb?: Heartbeat) {
   const proj = await getProject(job.project_id!);
   const dir = projDir(job.project_id!);
   if (!(await exists(path.join(dir, "Biblia-da-Obra.md"))))
@@ -807,7 +820,7 @@ async function refinarFundacao(job: Job, hb?: Heartbeat) {
 // criar_volumes — cria os volumes 2..N da SAGA como projetos encadeados,
 // herdando a fundação (mundo/elenco/voz) e gerando a Estrutura de cada volume.
 // ===========================================================================
-async function criarVolumes(job: Job, hb?: Heartbeat) {
+async function criarVolumes(job: JobOf<"criar_volumes">, hb?: Heartbeat) {
   const proj = await getProject(job.project_id!);
   const b = proj.briefing || {};
   const serie = proj.serie || b.serie;
@@ -821,7 +834,12 @@ async function criarVolumes(job: Job, hb?: Heartbeat) {
 
   // idempotência: pula só volumes COMPLETOS (status 'fundacao'); incompletos são retomados.
   const { data: existentes } = await sb.from("projects").select("id,volume,status").eq("owner", OWNER).eq("serie", serie);
-  const porVol = new Map<number, any>((existentes || []).map((x: any) => [x.volume, x]));
+  const porVol = new Map<number, Record<string, unknown>>(
+    (existentes || []).map((value) => {
+      const row = requireRecord(value, "projeto de volume existente");
+      return [Number(row.volume), row];
+    })
+  );
 
   const criados: number[] = [];
   for (let k = volBase + 1; k <= total; k++) {
@@ -833,6 +851,7 @@ async function criarVolumes(job: Job, hb?: Heartbeat) {
     const titulo = `${serie} — Vol. ${k}`;
     let novoId: string;
     if (exist) {
+      if (typeof exist.id !== "string" || !exist.id) throw new Error(`volume ${k} existente sem id`);
       novoId = exist.id; // retoma volume incompleto
     } else {
       const briefingVol = { ...b, volume: k, serie, serie_total: total, _saga: { origem: job.project_id, volume: k }, _herdado: true, _interview: { completo: true } };
@@ -843,7 +862,9 @@ async function criarVolumes(job: Job, hb?: Heartbeat) {
           total_capitulos: proj.total_capitulos, paginas_alvo: proj.paginas_alvo, status: "rascunho", briefing: briefingVol,
         }).select().single()
       );
-      novoId = (ins.data as any).id;
+      const inserted = requireRecord(ins.data, "projeto de volume inserido");
+      if (typeof inserted.id !== "string" || !inserted.id) throw new Error("projeto de volume inserido sem id");
+      novoId = inserted.id;
     }
     const dstDir = projDir(novoId);
     await mkdir(dstDir, { recursive: true });
@@ -873,7 +894,7 @@ async function criarVolumes(job: Job, hb?: Heartbeat) {
       `Grave/atualize ESTADO_LIVRO.json com titulo="${titulo}", total_capitulos_previstos (nº de capítulos da nova Estrutura), skill_escrita, fase_atual='ESCRITA', gerar_epub=true, meta_nota, piso_palavras_cap.\n` +
       "NÃO escreva capítulos. NÃO dispare /goal.";
     let okE = await exists(path.join(dstDir, "Estrutura-do-Livro.md"));
-    let ultimo: any = null;
+    let ultimo: RunResult | null = null;
     for (let tentativa = 0; tentativa < 2 && !okE; tentativa++) {
       ultimo = await runClaude(prompt, dstDir);
       okE = await exists(path.join(dstDir, "Estrutura-do-Livro.md"));
@@ -920,8 +941,8 @@ async function upsertCapResiliente(row: Record<string, unknown>): Promise<void> 
       const { error } = await sb.from("chapters").upsert(row, { onConflict: "edition_id,numero" });
       if (!error) return;
       if (i === 3) return void console.error(`[chapters] upsert falhou após 3 tentativas: ${error.message}`);
-    } catch (e: any) {
-      if (i === 3) return void console.error(`[chapters] upsert exceção após 3 tentativas: ${String(e?.message ?? e)}`);
+    } catch (e: unknown) {
+      if (i === 3) return void console.error(`[chapters] upsert exceção após 3 tentativas: ${errorMessage(e)}`);
     }
     await new Promise((res) => setTimeout(res, 800 * i));
   }
@@ -935,7 +956,10 @@ async function upsertCapResiliente(row: Record<string, unknown>): Promise<void> 
 async function sincronizarAprovados(projectId: string, dir: string, editionId: string, piso: number): Promise<number[]> {
   const caps = await chaptersOnDisk(path.join(dir, "manuscrito"), piso);
   const { data: rows } = await sb.from("chapters").select("numero,text_sha256").eq("owner", OWNER).eq("edition_id", editionId);
-  const dbHash = new Map<number, string | null>((rows ?? []).map((r: any) => [Number(r.numero), (r.text_sha256 ?? null) as string | null]));
+  const dbHash = new Map<number, string | null>((rows ?? []).map((value) => {
+    const row = requireRecord(value, "capítulo persistido");
+    return [Number(row.numero), typeof row.text_sha256 === "string" ? row.text_sha256 : null];
+  }));
   const sincronizados: number[] = [];
   for (const c of caps) {
     const nn = String(c.numero).padStart(2, "0");
@@ -965,7 +989,7 @@ async function sincronizarAprovados(projectId: string, dir: string, editionId: s
   return sincronizados;
 }
 
-async function escreverLivro(job: Job, hb?: Heartbeat) {
+async function escreverLivro(job: JobOf<"escrever_livro">, hb?: Heartbeat) {
   if (!RUNNER_PATH) throw new Error("RUNNER_PATH não configurado no worker/.env");
   const proj = await getProject(job.project_id!);
   const dir = projDir(job.project_id!);
@@ -1104,7 +1128,7 @@ async function escreverLivro(job: Job, hb?: Heartbeat) {
     if (!sincronizando) {
       sincronizando = true;
       try { await sincronizarAprovados(job.project_id!, dir, edicao.id, piso); }
-      catch (e: any) { console.warn(`[sync-incremental] ${String(e?.message ?? e).slice(0, 200)}`); }
+      catch (e: unknown) { console.warn(`[sync-incremental] ${errorMessage(e).slice(0, 200)}`); }
       finally { sincronizando = false; }
     }
     await hb?.({ fase: st?.fase_atual, caps: caps.length });
@@ -1172,14 +1196,14 @@ async function escreverLivro(job: Job, hb?: Heartbeat) {
   // qualquer novo bloqueio, para a pendência antiga não contaminar a decisão.
   try {
     correcaoResumo = await concluirCorrecoesAprovadas(dir, job.project_id!);
-  } catch (e: any) {
-    console.warn(`[correcao-ledger] fechamento pós-run falhou: ${String(e?.message ?? e).slice(0, 200)}`);
+  } catch (e: unknown) {
+    console.warn(`[correcao-ledger] fechamento pós-run falhou: ${errorMessage(e).slice(0, 200)}`);
   }
-  if ((state as any)?.quality_status === "blocked_quality") {
+  if (state?.quality_status === "blocked_quality") {
     throw new QualityBlockedError(
-      String((state as any)?.quality_stage ?? "runner"),
-      Array.isArray((state as any)?.quality_blockers) ? (state as any).quality_blockers.map(String) : [],
-      String((state as any)?.quality_reason ?? "Runner bloqueou a progressão por pós-condição de qualidade reprovada.")
+      String(state.quality_stage ?? "runner"),
+      Array.isArray(state.quality_blockers) ? state.quality_blockers.map(String) : [],
+      String(state.quality_reason ?? "Runner bloqueou a progressão por pós-condição de qualidade reprovada.")
     );
   }
   const total = Number(state?.total_capitulos_previstos ?? proj.total_capitulos ?? 0);
@@ -1224,8 +1248,8 @@ async function escreverLivro(job: Job, hb?: Heartbeat) {
     const logTail = (await readText(path.join(dir, "runner.log"))).slice(-2000);
     const backoff = () => new Date(Date.now() + 35 * 60_000).toISOString();
     let retryAt: string | null = limiteMaxRetryAt(saidaRun);
-    if (!retryAt && (marca || (state as any)?.aguardando_reset)) {
-      const hint = marca?.[1] || (state as any)?.reset_at || "";
+    if (!retryAt && (marca || state?.aguardando_reset)) {
+      const hint = marca?.[1] || state?.reset_at || "";
       retryAt = limiteMaxRetryAt("usage limit reached. resets at " + hint) ?? backoff();
     }
     if (!retryAt && pareceLimiteMax(logTail)) retryAt = limiteMaxRetryAt(logTail) ?? backoff();
@@ -1286,7 +1310,7 @@ async function escreverLivro(job: Job, hb?: Heartbeat) {
     try { qualityStates.set(c.numero, JSON.parse(await readFile(qPath, "utf8")) as QualityState); }
     catch { qualityStates.set(c.numero, null); }
   }
-  const epubRel = state?.epub_caminho;
+  const epubRel = typeof state?.epub_caminho === "string" ? state.epub_caminho : "";
   const epubPath = epubRel ? path.join(dir, epubRel) : "";
   if (!epubPath || !(await exists(epubPath))) {
     throw new QualityBlockedError("PUBLICATION_GATE", ["EPUB_MISSING: EPUB ausente"]);
@@ -1342,7 +1366,7 @@ async function escreverLivro(job: Job, hb?: Heartbeat) {
 // ===========================================================================
 // gerar_epub — DETERMINÍSTICO via edicao-kindle/scripts/build_epub.py
 // ===========================================================================
-async function gerarEpub(job: Job) {
+async function gerarEpub(job: JobOf<"gerar_epub">) {
   const edicao = await getEdition(job.edition_id!);
   await hidratarSeNecessario(edicao.project_id); // livro importado: WORK_DIR do Storage
   const proj = await getProject(edicao.project_id);
@@ -1467,11 +1491,11 @@ function lancarSeLimiteMax(saidaClaude: string, contexto: string): void {
 // ===========================================================================
 // traduzir — skill traducao-editorial (PT-BR -> idiomas-meta)
 // ===========================================================================
-async function traduzir(job: Job, hb?: Heartbeat) {
+async function traduzir(job: JobOf<"traduzir">, hb?: Heartbeat) {
   await hidratarSeNecessario(job.project_id); // livro importado: WORK_DIR do Storage
   const proj = await getProject(job.project_id!);
   const dir = projDir(job.project_id!);
-  const idiomas: string[] = job.payload?.idiomas ?? [];
+  const idiomas = stringArray(job.payload.idiomas);
   if (!idiomas.length) throw new Error("nenhum idioma informado em payload.idiomas");
   const piso = Number(proj.piso_palavras ?? 1400);
   const origemCaps = await chaptersOnDisk(path.join(dir, "manuscrito"), 1);
@@ -1607,7 +1631,7 @@ async function avaliarEdicao(projectId: string, edicao: any, jobId?: string): Pr
   return nota;
 }
 
-async function avaliar(job: Job, _hb?: Heartbeat) {
+async function avaliar(job: JobOf<"avaliar">, _hb?: Heartbeat) {
   const edicao = await getEdition(job.edition_id!);
   // Livro importado: hidrata o WORK_DIR do Storage antes (capítulos + MESTRE + ESTADO).
   await hidratarSeNecessario(edicao.project_id);
@@ -1658,7 +1682,7 @@ const PASSES_REVISAO = [
 // sobre-representados e RE-CONTA, iterando até tudo ficar abaixo do orçamento (ou
 // um teto de iterações). Determinístico — a saída é verificável, não prometida.
 const MAX_PROSA_ITERS = 3;
-async function passeProsaCountDriven(job: Job, dir: string, sub: string, subRel: string, skill: string, idioma: string) {
+async function passeProsaCountDriven(job: JobOf<"revisar">, dir: string, sub: string, subRel: string, skill: string, idioma: string) {
   for (let it = 1; it <= MAX_PROSA_ITERS; it++) {
     const caps = await chaptersOnDisk(sub, 1);
     const textos = await Promise.all(caps.map((c) => readText(c.file)));
@@ -1720,7 +1744,7 @@ async function persistirQualityStatesEdicao(dir: string, edicaoId: string, caps:
   }
 }
 
-async function revisar(job: Job, _hb?: Heartbeat) {
+async function revisar(job: JobOf<"revisar">, _hb?: Heartbeat) {
   const edicao = await getEdition(job.edition_id!);
   const projectId = edicao.project_id;
   const dir = projDir(projectId);
@@ -1940,7 +1964,7 @@ async function comporCapasDeMaster(
 // composição DETERMINÍSTICA por idioma (mesma "fotografia", layout padronizado).
 // Aceita payload {idiomas:[...], briefing, subtitulo?, novo_art?} OU edition_id (1 idioma).
 // ===========================================================================
-async function gerarCapas(job: Job, hb?: Heartbeat) {
+async function gerarCapas(job: JobOf<"gerar_capa"> | JobOf<"gerar_capas">, hb?: Heartbeat) {
   let projectId = job.project_id;
   let idiomas: string[] = Array.isArray(job.payload?.idiomas) ? job.payload.idiomas.filter(Boolean) : [];
   if (job.edition_id) {
@@ -1995,7 +2019,7 @@ async function gerarCapas(job: Job, hb?: Heartbeat) {
 // gerar_capas_opcoes — N artes-mestra SEM TEXTO (default 5), diversas, para escolha.
 // Sobe como artifacts tipo='capa_opcao' na edição de origem (meta.idx/seed/provider).
 // ===========================================================================
-async function gerarCapasOpcoes(job: Job, hb?: Heartbeat) {
+async function gerarCapasOpcoes(job: JobOf<"gerar_capas_opcoes">, hb?: Heartbeat) {
   const projectId = job.project_id;
   if (!projectId) throw new Error("gerar_capas_opcoes: faltou project_id");
   const proj = await getProject(projectId);
@@ -2048,7 +2072,7 @@ async function gerarCapasOpcoes(job: Job, hb?: Heartbeat) {
 // (texto + logo) do idioma de origem e de cada idioma pedido (mesma master).
 // payload: { opcao: <storage_path da capa_opcao>, idiomas?:[...], briefing?, subtitulo? }
 // ===========================================================================
-async function comporCapas(job: Job, hb?: Heartbeat) {
+async function comporCapas(job: JobOf<"compor_capas">, hb?: Heartbeat) {
   const projectId = job.project_id;
   if (!projectId) throw new Error("compor_capas: faltou project_id");
   const proj = await getProject(projectId);
@@ -2081,7 +2105,7 @@ async function comporCapas(job: Job, hb?: Heartbeat) {
 // ===========================================================================
 // gerar_pacote — edicao-kindle (pacote comercial) -> publishing_packages
 // ===========================================================================
-async function gerarPacote(job: Job, hb?: Heartbeat) {
+async function gerarPacote(job: JobOf<"gerar_pacote">, hb?: Heartbeat) {
   const edicao = await getEdition(job.edition_id!);
   const proj = await getProject(edicao.project_id);
   const dir = projDir(edicao.project_id);
@@ -2167,10 +2191,12 @@ function parseKdpCsv(text: string): any[] {
   return rows;
 }
 
-async function importarVendas(job: Job) {
-  const importId = job.payload?.import_id;
-  const csvPath = job.payload?.csv_path; // chave no bucket 'pacotes' (ou caminho local)
-  if (!importId || !csvPath) throw new Error("payload deve ter import_id e csv_path");
+async function importarVendas(job: JobOf<"importar_vendas">) {
+  const importId = job.payload.import_id;
+  const csvPath = job.payload.csv_path; // chave no bucket 'pacotes' (ou caminho local)
+  if (typeof importId !== "string" || typeof csvPath !== "string" || !importId || !csvPath) {
+    throw new Error("payload deve ter import_id e csv_path strings");
+  }
   let text = "";
   if (await exists(csvPath)) {
     text = await readText(csvPath);
@@ -2212,9 +2238,11 @@ function extrairJson(s: string): any {
   return null;
 }
 
-async function gerarPostSocial(job: Job, hb?: Heartbeat): Promise<void> {
+async function gerarPostSocial(job: JobOf<"gerar_post_social">, hb?: Heartbeat): Promise<void> {
   const p = job.payload || {};
-  if (!p.author_id || !p.rede) throw new Error("payload incompleto (author_id, rede)");
+  if (typeof p.author_id !== "string" || typeof p.rede !== "string" || !p.author_id || !p.rede) {
+    throw new Error("payload incompleto (author_id, rede strings)");
+  }
   const { data: autor, error: ea } = await sb
     .from("authors").select("nome,estilo,genero,bio,personalidade,referencias").eq("owner", OWNER).eq("id", p.author_id).single();
   if (ea || !autor) throw new Error("autor não encontrado: " + (ea?.message ?? ""));
@@ -2281,7 +2309,7 @@ async function gerarPostSocial(job: Job, hb?: Heartbeat): Promise<void> {
   await setProgress(job.id, { fase: "POST", etapa: "pronto", variacoes: variantes.length });
 }
 
-async function aceitarExcecaoQualidade(job: Job): Promise<void> {
+async function aceitarExcecaoQualidade(job: JobOf<"aceitar_excecao_qualidade">): Promise<void> {
   if (!job.project_id) throw new Error("exceção de qualidade exige project_id");
   const numero = Number(job.payload?.capitulo);
   const reason = String(job.payload?.motivo ?? "").trim();
@@ -2313,28 +2341,39 @@ async function aceitarExcecaoQualidade(job: Job): Promise<void> {
   await setProgress(job.id, { fase: "QUALITY_EXCEPTION", cap_atual: numero, resumo: `Exceção humana registrada no capítulo ${numero}` });
 }
 
-export async function executarJob(job: Job, hb?: Heartbeat): Promise<void> {
-  switch (job.tipo) {
-    case "ping": return ping(job);
-    case "entrevistar": return entrevistar(job, hb);
-    case "criar_fundacao": return criarFundacao(job, hb);
-    case "refinar_fundacao": return refinarFundacao(job, hb);
-    case "criar_volumes": return criarVolumes(job, hb);
-    case "escrever_livro": return escreverLivro(job, hb);
-    case "gerar_epub": return gerarEpub(job);
-    case "traduzir": return traduzir(job, hb);
-    case "avaliar": return avaliar(job, hb);
-    case "revisar": return revisar(job, hb);
-    case "gerar_capa": return gerarCapas(job, hb);
-    case "gerar_capas": return gerarCapas(job, hb);
-    case "gerar_capas_opcoes": return gerarCapasOpcoes(job, hb);
-    case "compor_capas": return comporCapas(job, hb);
-    case "gerar_pacote": return gerarPacote(job, hb);
-    case "importar_vendas": return importarVendas(job);
-    case "gerar_post_social": return gerarPostSocial(job, hb);
-    case "aceitar_excecao_qualidade": return aceitarExcecaoQualidade(job);
-    default: throw new Error("tipo de job desconhecido: " + job.tipo);
+function jobV1Inexecutavel(job: JobOf<"laboratorio_v2"> | JobOf<"canario_voz">): never {
+  throw new Error(`tipo de job exclusivo da V2 não pode ser executado pela V1: ${job.tipo}`);
+}
+
+function jobNuncaAlcancado(job: never): never {
+  throw new Error(`job não exaustivo: ${String(job)}`);
+}
+
+export async function executarJob(job: unknown, hb?: Heartbeat): Promise<void> {
+  const decoded = decodeJob(job);
+  switch (decoded.tipo) {
+    case "ping": return ping(decoded);
+    case "entrevistar": return entrevistar(decoded, hb);
+    case "criar_fundacao": return criarFundacao(decoded, hb);
+    case "refinar_fundacao": return refinarFundacao(decoded, hb);
+    case "criar_volumes": return criarVolumes(decoded, hb);
+    case "escrever_livro": return escreverLivro(decoded, hb);
+    case "gerar_epub": return gerarEpub(decoded);
+    case "traduzir": return traduzir(decoded, hb);
+    case "avaliar": return avaliar(decoded, hb);
+    case "revisar": return revisar(decoded, hb);
+    case "gerar_capa": return gerarCapas(decoded, hb);
+    case "gerar_capas": return gerarCapas(decoded, hb);
+    case "gerar_capas_opcoes": return gerarCapasOpcoes(decoded, hb);
+    case "compor_capas": return comporCapas(decoded, hb);
+    case "gerar_pacote": return gerarPacote(decoded, hb);
+    case "importar_vendas": return importarVendas(decoded);
+    case "gerar_post_social": return gerarPostSocial(decoded, hb);
+    case "aceitar_excecao_qualidade": return aceitarExcecaoQualidade(decoded);
+    case "laboratorio_v2":
+    case "canario_voz": return jobV1Inexecutavel(decoded);
   }
+  return jobNuncaAlcancado(decoded);
 }
 
 export { parseKdpCsv };
