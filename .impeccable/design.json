@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-08-11T13:30:00.000Z",
+  "title": "Design System: Atelier de Livros",
+  "extensions": {
+    "colorMeta": {
+      "paper": { "role": "neutral", "displayName": "Papel", "canonical": "hsl(40 33% 98%)", "tonalRamp": ["#322b21", "#554b3d", "#786c5a", "#9d907b", "#c1b6a3", "#ddd5c6", "#eee9df", "#fbf9f5"] },
+      "ink": { "role": "neutral", "displayName": "Tinta", "canonical": "hsl(30 10% 12%)", "tonalRamp": ["#201d1b", "#3d3935", "#5c5752", "#7c7670", "#9e9891", "#c0bbb5", "#dfdcd8", "#f3f1ef"] },
+      "bronze": { "role": "primary", "displayName": "Bronze de oficina", "canonical": "hsl(22 64% 42%)", "tonalRamp": ["#3d1608", "#642712", "#8a3a1a", "#b04e25", "#cc7046", "#df9a79", "#efc5b1", "#faeee7"] }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Voz editorial", "purpose": "Títulos de superfícies e obras." },
+      "body": { "displayName": "Voz operacional", "purpose": "Controles, estados, dados e explicações." }
+    },
+    "shadows": [
+      { "name": "lifted-control", "value": "0 8px 24px rgba(43, 33, 24, 0.12)", "purpose": "Menus e overlays; cards navegáveis somente durante hover." }
+    ],
+    "motion": [
+      { "name": "state-quick", "value": "180ms cubic-bezier(0.22, 1, 0.36, 1)", "purpose": "Hover, foco e confirmação de mudança de estado." }
+    ],
+    "breakpoints": [
+      { "name": "desktop-compact", "value": "1024px" },
+      { "name": "desktop-standard", "value": "1280px" },
+      { "name": "desktop-wide", "value": "1920px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Ação dominante de uma região de decisão.",
+      "html": "<button class=\"ds-btn-primary\">Salvar alterações</button>",
+      "css": ".ds-btn-primary { background: hsl(22 64% 42%); color: hsl(40 40% 98%); min-height: 40px; padding: 8px 16px; border: 0; border-radius: 8px; font: 500 14px/1.25 Inter, system-ui, sans-serif; transition: background 180ms cubic-bezier(.22,1,.36,1); } .ds-btn-primary:hover { background: hsl(22 64% 36%); } .ds-btn-primary:focus-visible { outline: 2px solid hsl(22 64% 42%); outline-offset: 2px; }"
+    },
+    {
+      "name": "Editorial Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Unidade navegável com título, estado e próxima ação.",
+      "html": "<article class=\"ds-card\"><h3>Projeto editorial</h3><p>Estado e próxima ação aparecem antes dos detalhes.</p></article>",
+      "css": ".ds-card { background: hsl(40 33% 99%); color: hsl(30 10% 12%); border: 1px solid hsl(34 18% 85%); border-radius: 10px; padding: 24px; font: 400 14px/1.5 Inter, system-ui, sans-serif; } .ds-card h3 { margin: 0 0 8px; font: 600 20px/1.25 'Fraunces Variable', Georgia, serif; } .ds-card p { margin: 0; color: hsl(30 8% 38%); } .ds-card:focus-within { outline: 2px solid hsl(22 64% 42%); outline-offset: 2px; }"
+    },
+    {
+      "name": "Editorial Input",
+      "kind": "input",
+      "description": "Campo de decisão autoral com foco bronze.",
+      "html": "<input class=\"ds-input\" aria-label=\"Título do projeto\" placeholder=\"Título do projeto\">",
+      "css": ".ds-input { min-height: 40px; width: 280px; padding: 8px 12px; color: hsl(30 10% 12%); background: hsl(40 33% 98%); border: 1px solid hsl(34 18% 85%); border-radius: 8px; font: 400 14px/1.5 Inter, system-ui, sans-serif; } .ds-input:focus-visible { outline: 2px solid hsl(22 64% 42%); outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "A Mesa do Editor",
+    "overview": "Uma superfície de trabalho calma e rigorosa. Papel, tinta e bronze organizam decisões sem transformar a aplicação em decoração ou console técnico.",
+    "keyCharacteristics": ["hierarquia operacional", "bronze raro", "tipografia editorial", "detalhe progressivo", "foco visível"],
+    "rules": [
+      { "name": "Bronze Is a Decision", "body": "Bronze indica ação, seleção ou foco; nunca preenchimento decorativo.", "section": "colors" },
+      { "name": "Two Voices", "body": "Fraunces nomeia o trabalho; Inter permite realizá-lo.", "section": "typography" },
+      { "name": "Flat Desk", "body": "Conteúdo em repouso não flutua; profundidade responde a estado ou sobreposição.", "section": "elevation" }
+    ],
+    "dos": ["Mostrar estado e próxima ação antes dos detalhes.", "Usar disclosure para implementação e evidência técnica."],
+    "donts": ["Não criar dashboard SaaS genérico.", "Não esconder ações essenciais até o hover.", "Não inventar prontidão ou dados."]
+  }
+}
