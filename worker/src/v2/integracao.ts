@@ -49,6 +49,12 @@ import { executarMeta9 } from "./meta9.js";
 import { resolverTotalCapitulos } from "./total-capitulos.js";
 import { medirSinais, resumoSinais } from "./sinais.js";
 import { exigirReleaseAtual, lerAutorizacaoProjeto, type OperacaoV2 } from "./release.js";
+import {
+  carregarInstrucoesPersonaAprovada,
+  carregarInsumoDiferenciacaoObrigatorio,
+  secaoAuditoriaLongitudinal,
+  secaoDiferenciacaoFundacao,
+} from "./incrementos-integracao.js";
 import { conferirParecer, exigirDisposicaoCompleta, validarParecer } from "./revisor.js";
 import {
   ErroEngine,
@@ -478,7 +484,10 @@ async function prepararProjetoV2(job: Job, operacao: OperacaoV2 = "escrita"): Pr
   // Briefing do autor: decisões da entrevista + decisões avulsas = camada 3;
   // preferências = camada 7; idioma resolvido pela precedência da spec.
   const briefing = ((proj as { briefing?: BriefingAutor }).briefing ?? {}) as BriefingAutor;
-  const instrucoesAutor = [...instrucoesDoBriefing(briefing), ...decisoesAvulsas(briefing)];
+  const instrucoesPersona = persistencia.lerArtefatoLiterarioMaisRecente
+    ? await carregarInstrucoesPersonaAprovada(persistencia, projectId)
+    : [];
+  const instrucoesAutor = [...instrucoesDoBriefing(briefing), ...decisoesAvulsas(briefing), ...instrucoesPersona];
   const preferencias = preferenciasDoBriefing(briefing);
   const idioma = resolverIdioma(proj as { idioma_origem?: string | null; briefing?: BriefingAutor });
 
@@ -514,6 +523,7 @@ async function prepararProjetoV2(job: Job, operacao: OperacaoV2 = "escrita"): Pr
   // Edição de ORIGEM: o livro V2 existe para a plataforma (Leitor/tradução/
   // capa/EPUB/venda) — Quebra 3 da auditoria. Sem edição não há chapters.
   const editionId = job.edition_id ?? (await garantirEdicaoOrigem(projectId, idioma));
+  const contextoLongitudinal = await secaoAuditoriaLongitudinal(persistencia, projectId);
 
   const deps: DepsPipeline = {
     gravador,
@@ -526,7 +536,7 @@ async function prepararProjetoV2(job: Job, operacao: OperacaoV2 = "escrita"): Pr
     projectId,
     editionId,
     jobId: job.id,
-    docsFactuais,
+    docsFactuais: [...docsFactuais, ...(contextoLongitudinal ? [contextoLongitudinal] : [])],
     instrucoesAutor,
     preferencias,
     idioma,
@@ -1215,6 +1225,8 @@ export async function executarFundacaoV2Job(job: Job): Promise<void> {
     throw new ErroEngine({ codigo: "BRIEFING_AUSENTE", classe: "configuracao", mensagem: "criar_fundacao V2 exige briefing.ideia_central" });
   }
 
+  const insumoDiferenciacao = await carregarInsumoDiferenciacaoObrigatorio(persistencia, projectId);
+  const instrucoesPersona = await carregarInstrucoesPersonaAprovada(persistencia, projectId);
   const depsF = {
     gravador,
     persistencia,
@@ -1227,6 +1239,8 @@ export async function executarFundacaoV2Job(job: Job): Promise<void> {
     // não abre nenhum deles.
     ownerId: OWNER,
     projectId,
+    instrucoesPersona,
+    insumosPreOutline: [secaoDiferenciacaoFundacao(insumoDiferenciacao)],
   };
   await atualizarProgresso(job.id, {
     engine: "v2",
@@ -1339,6 +1353,8 @@ export async function executarRefinarFundacaoV2(job: Job): Promise<void> {
   }
   const briefingFundacao = briefingParaFundacao(proj);
   const detalhes = [briefingFundacao.detalhes, `- Instruções de refino do autor: ${instrucoes}`].filter(Boolean).join("\n");
+  const insumoDiferenciacao = await carregarInsumoDiferenciacaoObrigatorio(persistencia, projectId);
+  const instrucoesPersona = await carregarInstrucoesPersonaAprovada(persistencia, projectId);
 
   const depsF = {
     gravador,
@@ -1352,6 +1368,8 @@ export async function executarRefinarFundacaoV2(job: Job): Promise<void> {
     // não abre nenhum deles.
     ownerId: OWNER,
     projectId,
+    instrucoesPersona,
+    insumosPreOutline: [secaoDiferenciacaoFundacao(insumoDiferenciacao)],
   };
   await atualizarProgresso(job.id, {
     engine: "v2",

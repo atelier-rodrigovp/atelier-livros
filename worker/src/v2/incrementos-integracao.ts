@@ -1,0 +1,238 @@
+/**
+ * Fronteira impura dos incrementos literarios. Os modulos de dominio continuam
+ * puros; somente este arquivo traduz resultados validados para persistencia e
+ * para o contexto compilado da Engine V2.
+ */
+import type { Instrucao, SecaoContexto } from "./compilador.js";
+import { executarFactCheckExterno, type OpcoesFactCheckExterno, type RelatorioFactCheckExterno } from "./factcheck-externo.js";
+import type { EstadoTemporal, GrafoTemporal } from "./grafo-temporal.js";
+import { hashJsonCanonico } from "./hash.js";
+import { blockerComprovado, normalizarOcorrencia, type OcorrenciaInconsistencia } from "./inconsistencias.js";
+import { insumoDiferenciacaoParaFundacao, type InsumoDiferenciacaoFundacao, type MapaDiferenciacao } from "./mapa-diferenciacao.js";
+import { executarOperacaoCirurgica, type EntradaOperacaoCirurgica, type OperacaoCirurgica } from "./operacoes-cirurgicas.js";
+import { executarPairwise, type EntradaPairwise, type ResultadoPairwise } from "./pairwise.js";
+import { instrucoesDaPersona, type PersonaResolvida } from "./persona-persistente.js";
+import type {
+  ArtefatoLiterarioRegistro,
+  FatoTemporalRegistro,
+  InconsistenciaRegistro,
+  PersistenciaV2,
+  StatusArtefatoLiterario,
+} from "./persistencia.js";
+
+export class ErroIntegracaoIncrementos extends Error {
+  constructor(public readonly codigo: string, mensagem: string) {
+    super(mensagem);
+    this.name = "ErroIntegracaoIncrementos";
+  }
+}
+
+function exigirCapacidade<T extends keyof PersistenciaV2>(persistencia: PersistenciaV2, metodo: T): NonNullable<PersistenciaV2[T]> {
+  const fn = persistencia[metodo];
+  if (typeof fn !== "function") {
+    throw new ErroIntegracaoIncrementos(
+      "MIGRACAO_INCREMENTOS_AUSENTE",
+      `persistencia nao oferece ${String(metodo)}; aplique engine_v2_incrementos_literarios.sql`
+    );
+  }
+  return fn.bind(persistencia) as NonNullable<PersistenciaV2[T]>;
+}
+
+export async function persistirArtefatoLiterario(
+  persistencia: PersistenciaV2,
+  artefato: ArtefatoLiterarioRegistro
+): Promise<string> {
+  if (artefato.content_hash !== hashJsonCanonico(artefato.content)) {
+    throw new ErroIntegracaoIncrementos("HASH_ARTEFATO_DIVERGENTE", `${artefato.artifact_kind} diverge do content_hash`);
+  }
+  return exigirCapacidade(persistencia, "inserirArtefatoLiterario")(artefato);
+}
+
+async function artefatoMaisRecente(
+  persistencia: PersistenciaV2,
+  projectId: string,
+  kind: string,
+  status: StatusArtefatoLiterario[] = ["approved", "opted_out"]
+): Promise<ArtefatoLiterarioRegistro | null> {
+  const artefato = await exigirCapacidade(persistencia, "lerArtefatoLiterarioMaisRecente")(projectId, kind, status);
+  if (!artefato) return null;
+  if (artefato.content_hash !== hashJsonCanonico(artefato.content)) {
+    throw new ErroIntegracaoIncrementos("HASH_ARTEFATO_DIVERGENTE", `${kind} aprovado diverge do content_hash`);
+  }
+  if (artefato.status === "approved" && !artefato.approved_at) {
+    throw new ErroIntegracaoIncrementos("APROVACAO_ARTEFATO_INVALIDA", `${kind} marcado approved sem approved_at`);
+  }
+  return artefato;
+}
+
+function textoInstrucao(chave: string, valor: string | string[]): string {
+  return Array.isArray(valor) ? `${chave}: ${valor.join("; ")}` : `${chave}: ${valor}`;
+}
+
+/** Persona aprovada vira regras estruturadas de camada 3, nunca amostra de prosa. */
+export async function carregarInstrucoesPersonaAprovada(
+  persistencia: PersistenciaV2,
+  projectId: string
+): Promise<Instrucao[]> {
+  const artefato = await artefatoMaisRecente(persistencia, projectId, "persona-resolvida", ["approved"]);
+  if (!artefato) return [];
+  const persona = artefato.content as PersonaResolvida;
+  if (persona?.schema !== "persona-persistente/v1") {
+    throw new ErroIntegracaoIncrementos("PERSONA_APROVADA_INVALIDA", "artefato persona-resolvida nao tem schema persona-persistente/v1");
+  }
+  return Object.entries(instrucoesDaPersona(persona)).map(([chave, valor]) => ({
+    texto: textoInstrucao(chave, valor),
+    camada: "decisao_autor",
+    fonte: `persona:${artefato.id ?? artefato.content_hash}`,
+    chave: `persona.${chave}`,
+    papeis: ["arquiteto_enredo", "arquiteto_cena", "escritor", "revisor_literario"],
+  }));
+}
+
+/** Pre-condicao dura da fundacao: mapa aprovado ou opt-out aprovado/justificado. */
+export async function carregarInsumoDiferenciacaoObrigatorio(
+  persistencia: PersistenciaV2,
+  projectId: string
+): Promise<InsumoDiferenciacaoFundacao> {
+  const artefato = await artefatoMaisRecente(persistencia, projectId, "mapa-diferenciacao");
+  if (!artefato) {
+    throw new ErroIntegracaoIncrementos("MAPA_DIFERENCIACAO_AUSENTE", "fundacao exige mapa de diferenciacao aprovado ou opt-out justificado");
+  }
+  try {
+    return insumoDiferenciacaoParaFundacao(artefato.content as MapaDiferenciacao);
+  } catch (e) {
+    throw new ErroIntegracaoIncrementos("MAPA_DIFERENCIACAO_INVALIDO", (e as Error).message);
+  }
+}
+
+export function secaoDiferenciacaoFundacao(insumo: InsumoDiferenciacaoFundacao): SecaoContexto {
+  return {
+    titulo: "DIFERENCIACAO APROVADA (INSUMO SANITIZADO)",
+    texto: JSON.stringify(insumo),
+    fonte: `mapa-diferenciacao:${insumo.mapa_hash}`,
+    hash: insumo.mapa_hash,
+  };
+}
+
+function confiancaNumerica(c: EstadoTemporal["confianca"]): number {
+  return c === "alta" ? 0.9 : c === "media" ? 0.65 : 0.35;
+}
+
+export async function persistirGrafoTemporal(
+  persistencia: PersistenciaV2,
+  projectId: string,
+  grafo: GrafoTemporal
+): Promise<string[]> {
+  const inserir = exigirCapacidade(persistencia, "inserirFatoTemporal");
+  const ids: string[] = [];
+  for (const estado of grafo.estados) {
+    const origem = { ...estado.origem, logical_id: estado.id, derivado_de: estado.derivadoDe, estado: estado.estado };
+    const registro: FatoTemporalRegistro = {
+      project_id: projectId,
+      entity_key: estado.entidade,
+      attribute: estado.atributo,
+      value: estado.valor,
+      valid_from_chapter: estado.validoDesde,
+      valid_until_chapter: estado.validoAte,
+      initial_event: estado.eventoInicial || null,
+      final_event: estado.eventoFinal,
+      evidence: estado.evidencia,
+      confidence: confiancaNumerica(estado.confianca),
+      origin: origem,
+      supersedes_id: estado.substitui,
+      contradicts_ids: [...estado.contradiz],
+      source_hash: hashJsonCanonico({ estado, projectId }),
+      invalidated_at: estado.estado === "invalidado" ? new Date().toISOString() : null,
+    };
+    ids.push(await inserir(registro));
+  }
+  return ids;
+}
+
+/** Fatos persistidos entram no auditor como memoria longitudinal, nao como veredito. */
+export async function secaoAuditoriaLongitudinal(
+  persistencia: PersistenciaV2,
+  projectId: string
+): Promise<SecaoContexto | null> {
+  if (!persistencia.lerFatosTemporais) return null;
+  const fatos = await persistencia.lerFatosTemporais(projectId);
+  const inconsistencias = persistencia.lerInconsistencias ? await persistencia.lerInconsistencias(projectId) : [];
+  if (!fatos.length && !inconsistencias.length) return null;
+  return {
+    titulo: "AUDITORIA LONGITUDINAL",
+    texto: [
+      ...fatos.map((f) => `FATO ${f.entity_key}.${f.attribute}=${JSON.stringify(f.value)} [cap ${f.valid_from_chapter}-${f.valid_until_chapter ?? "atual"}] evidencia=${JSON.stringify(f.evidence)}`),
+      ...inconsistencias.map((i) => `INCONSISTENCIA ${i.family}/${i.subtype} severidade=${i.severity} disposicao=${i.disposition} caps=${i.chapters.join(",")} anterior=${JSON.stringify(i.prior_evidence)} posterior=${JSON.stringify(i.later_evidence)}`),
+    ].join("\n"),
+    fonte: "engine_temporal_facts+engine_inconsistencies",
+    hash: hashJsonCanonico({ fatos, inconsistencias }),
+  };
+}
+
+export async function persistirInconsistencias(
+  persistencia: PersistenciaV2,
+  projectId: string,
+  ocorrencias: OcorrenciaInconsistencia[]
+): Promise<{ ids: string[]; blockers: OcorrenciaInconsistencia[] }> {
+  const inserir = exigirCapacidade(persistencia, "inserirInconsistencia");
+  const normalizadas = ocorrencias.map(normalizarOcorrencia);
+  const ids: string[] = [];
+  for (const o of normalizadas) {
+    const registro: InconsistenciaRegistro = {
+      project_id: projectId,
+      family: o.familia,
+      subtype: o.subtipo,
+      severity: o.severidade,
+      prior_fact: { texto: o.fatoAnterior },
+      prior_evidence: o.evidenciaAnterior ?? {},
+      contradiction: { texto: o.contradicao },
+      later_evidence: o.evidenciaPosterior ?? {},
+      chapters: [...o.capitulos],
+      offsets: o.offsets,
+      explanation: o.explicacao,
+      confidence: o.confianca,
+      detector: o.detector,
+      detector_version: o.versaoDetector,
+      disposition: o.disposicao,
+      source_hashes: [o.evidenciaAnterior?.artefato, o.evidenciaPosterior?.artefato].filter((x): x is string => Boolean(x)),
+    };
+    ids.push(await inserir(registro));
+  }
+  return { ids, blockers: normalizadas.filter(blockerComprovado) };
+}
+
+function artefatoDeResultado(projectId: string, kind: string, schema: string, scopeId: string, version: number, content: unknown): ArtefatoLiterarioRegistro {
+  return {
+    project_id: projectId,
+    artifact_schema: schema,
+    artifact_kind: kind,
+    scope_type: "project",
+    scope_id: scopeId,
+    version,
+    status: "pending_approval",
+    content,
+    provenance: [],
+    approved_at: null,
+    content_hash: hashJsonCanonico(content),
+  };
+}
+
+export async function executarOperacaoPersistivel(opts: { persistencia: PersistenciaV2; projectId: string; scopeId: string; version: number; entrada: EntradaOperacaoCirurgica }): Promise<{ id: string; operacao: OperacaoCirurgica }> {
+  const operacao = executarOperacaoCirurgica(opts.entrada);
+  const id = await persistirArtefatoLiterario(opts.persistencia, artefatoDeResultado(opts.projectId, "operacao-cirurgica", operacao.schema, opts.scopeId, opts.version, operacao));
+  return { id, operacao };
+}
+
+export async function executarPairwisePersistivel(opts: { persistencia: PersistenciaV2; projectId: string; scopeId: string; version: number; entrada: EntradaPairwise }): Promise<{ id: string; resultado: ResultadoPairwise }> {
+  const resultado = await executarPairwise(opts.entrada);
+  const id = await persistirArtefatoLiterario(opts.persistencia, artefatoDeResultado(opts.projectId, "pairwise", resultado.schema, opts.scopeId, opts.version, resultado));
+  return { id, resultado };
+}
+
+/** Opt-in separado do auditor interno. Desligado nao toca provedor nem persiste. */
+export async function executarFactCheckExternoOptIn(opts: { habilitado: boolean; persistencia: PersistenciaV2; projectId: string; scopeId: string; version: number; texto: string; opcoes?: OpcoesFactCheckExterno }): Promise<{ id: string; relatorio: RelatorioFactCheckExterno } | null> {
+  if (!opts.habilitado) return null;
+  const relatorio = await executarFactCheckExterno(opts.texto, opts.opcoes ?? {});
+  const id = await persistirArtefatoLiterario(opts.persistencia, artefatoDeResultado(opts.projectId, "factcheck-externo", relatorio.schema, opts.scopeId, opts.version, relatorio));
+  return { id, relatorio };
+}

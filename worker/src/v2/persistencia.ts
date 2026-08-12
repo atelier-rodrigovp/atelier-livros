@@ -7,6 +7,66 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import path from "node:path";
 import type { EstadoCanonico, ReviewRegistro, RunRegistro, SceneSpec, SpecRegistro } from "./tipos.js";
 
+export type EscopoArtefatoLiterario = "author" | "pseudonym" | "series" | "project" | "scene";
+export type StatusArtefatoLiterario = "draft" | "pending_approval" | "approved" | "rejected" | "superseded" | "opted_out";
+
+export interface ArtefatoLiterarioRegistro {
+  id?: string;
+  project_id: string | null;
+  artifact_schema: string;
+  artifact_kind: string;
+  scope_type: EscopoArtefatoLiterario;
+  scope_id: string;
+  version: number;
+  status: StatusArtefatoLiterario;
+  content: unknown;
+  provenance: unknown[];
+  approved_by?: string | null;
+  approved_at?: string | null;
+  valid_from?: string;
+  valid_until?: string | null;
+  content_hash: string;
+}
+
+export interface FatoTemporalRegistro {
+  id?: string;
+  project_id: string;
+  entity_key: string;
+  attribute: string;
+  value: unknown;
+  valid_from_chapter: number;
+  valid_until_chapter: number | null;
+  initial_event: string | null;
+  final_event: string | null;
+  evidence: unknown;
+  confidence: number;
+  origin: unknown;
+  supersedes_id: string | null;
+  contradicts_ids: string[];
+  source_hash: string;
+  invalidated_at?: string | null;
+}
+
+export interface InconsistenciaRegistro {
+  id?: string;
+  project_id: string;
+  family: string;
+  subtype: string;
+  severity: string;
+  prior_fact: unknown;
+  prior_evidence: unknown;
+  contradiction: unknown;
+  later_evidence: unknown;
+  chapters: number[];
+  offsets: unknown;
+  explanation: string;
+  confidence: number;
+  detector: string;
+  detector_version: string;
+  disposition: string;
+  source_hashes: string[];
+}
+
 /** Tabelas da engine V2 ainda não criadas no banco (DDL manual pendente). */
 export class TabelasV2AusentesError extends Error {
   constructor(detalhe: string) {
@@ -47,6 +107,13 @@ export interface PersistenciaV2 {
   /** Grava com versao+1 (optimistic lock); ErroConcorrencia se a versão esperada divergir. */
   gravarEstado(estado: EstadoCanonico): Promise<void>;
   disponivel(): Promise<boolean>;
+  /** Capacidades aditivas da migração literária; opcionais para preservar mocks antigos. */
+  inserirArtefatoLiterario?(artefato: ArtefatoLiterarioRegistro): Promise<string>;
+  lerArtefatoLiterarioMaisRecente?(projectId: string, kind: string, status?: StatusArtefatoLiterario[]): Promise<ArtefatoLiterarioRegistro | null>;
+  inserirFatoTemporal?(fato: FatoTemporalRegistro): Promise<string>;
+  lerFatosTemporais?(projectId: string): Promise<FatoTemporalRegistro[]>;
+  inserirInconsistencia?(inconsistencia: InconsistenciaRegistro): Promise<string>;
+  lerInconsistencias?(projectId: string): Promise<InconsistenciaRegistro[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -145,6 +212,65 @@ export class SupabasePersistencia implements PersistenciaV2 {
         .single();
       this.conferir(error, "engine_scene_specs.insert");
       return (data as { id: string }).id;
+    });
+  }
+
+  async inserirArtefatoLiterario(artefato: ArtefatoLiterarioRegistro): Promise<string> {
+    return this.comRede(async () => {
+      const { sb, OWNER } = await this.cliente();
+      const { data, error } = await sb.from("engine_literary_artifacts")
+        .insert({ ...artefato, owner: OWNER }).select("id").single();
+      this.conferir(error, "engine_literary_artifacts.insert");
+      return (data as { id: string }).id;
+    });
+  }
+
+  async lerArtefatoLiterarioMaisRecente(projectId: string, kind: string, status: StatusArtefatoLiterario[] = ["approved", "opted_out"]): Promise<ArtefatoLiterarioRegistro | null> {
+    return this.comRede(async () => {
+      const { sb, OWNER } = await this.cliente();
+      const { data, error } = await sb.from("engine_literary_artifacts").select("*")
+        .eq("owner", OWNER).eq("project_id", projectId).eq("artifact_kind", kind)
+        .in("status", status).order("version", { ascending: false }).limit(1).maybeSingle();
+      this.conferir(error, "engine_literary_artifacts.select");
+      return data as ArtefatoLiterarioRegistro | null;
+    });
+  }
+
+  async inserirFatoTemporal(fato: FatoTemporalRegistro): Promise<string> {
+    return this.comRede(async () => {
+      const { sb, OWNER } = await this.cliente();
+      const { data, error } = await sb.from("engine_temporal_facts").insert({ ...fato, owner: OWNER }).select("id").single();
+      this.conferir(error, "engine_temporal_facts.insert");
+      return (data as { id: string }).id;
+    });
+  }
+
+  async lerFatosTemporais(projectId: string): Promise<FatoTemporalRegistro[]> {
+    return this.comRede(async () => {
+      const { sb, OWNER } = await this.cliente();
+      const { data, error } = await sb.from("engine_temporal_facts").select("*")
+        .eq("owner", OWNER).eq("project_id", projectId).is("invalidated_at", null).order("valid_from_chapter");
+      this.conferir(error, "engine_temporal_facts.select");
+      return (data ?? []) as FatoTemporalRegistro[];
+    });
+  }
+
+  async inserirInconsistencia(inconsistencia: InconsistenciaRegistro): Promise<string> {
+    return this.comRede(async () => {
+      const { sb, OWNER } = await this.cliente();
+      const { data, error } = await sb.from("engine_inconsistencies").insert({ ...inconsistencia, owner: OWNER }).select("id").single();
+      this.conferir(error, "engine_inconsistencies.insert");
+      return (data as { id: string }).id;
+    });
+  }
+
+  async lerInconsistencias(projectId: string): Promise<InconsistenciaRegistro[]> {
+    return this.comRede(async () => {
+      const { sb, OWNER } = await this.cliente();
+      const { data, error } = await sb.from("engine_inconsistencies").select("*")
+        .eq("owner", OWNER).eq("project_id", projectId).order("created_at");
+      this.conferir(error, "engine_inconsistencies.select");
+      return (data ?? []) as InconsistenciaRegistro[];
     });
   }
 
@@ -340,6 +466,44 @@ export class DiscoPersistencia implements PersistenciaV2 {
     const id = spec.id ?? randomUUID();
     this.anexar("specs.jsonl", { op: "insert", registro: { ...spec, id } });
     return id;
+  }
+
+  async inserirArtefatoLiterario(artefato: ArtefatoLiterarioRegistro): Promise<string> {
+    const id = artefato.id ?? randomUUID();
+    this.anexar("literary-artifacts.jsonl", { op: "insert", registro: { ...artefato, id } });
+    return id;
+  }
+
+  async lerArtefatoLiterarioMaisRecente(projectId: string, kind: string, status: StatusArtefatoLiterario[] = ["approved", "opted_out"]): Promise<ArtefatoLiterarioRegistro | null> {
+    return this.lerJsonl("literary-artifacts.jsonl")
+      .filter((l): l is Extract<LinhaJsonl, { op: "insert" }> => l.op === "insert")
+      .map((l) => l.registro as unknown as ArtefatoLiterarioRegistro)
+      .filter((a) => a.project_id === projectId && a.artifact_kind === kind && status.includes(a.status))
+      .sort((a, b) => b.version - a.version)[0] ?? null;
+  }
+
+  async inserirFatoTemporal(fato: FatoTemporalRegistro): Promise<string> {
+    const id = fato.id ?? randomUUID();
+    this.anexar("temporal-facts.jsonl", { op: "insert", registro: { ...fato, id } });
+    return id;
+  }
+
+  async lerFatosTemporais(projectId: string): Promise<FatoTemporalRegistro[]> {
+    return this.lerJsonl("temporal-facts.jsonl").filter((l) => l.op === "insert")
+      .map((l) => l.registro as unknown as FatoTemporalRegistro)
+      .filter((f) => f.project_id === projectId && !f.invalidated_at);
+  }
+
+  async inserirInconsistencia(inconsistencia: InconsistenciaRegistro): Promise<string> {
+    const id = inconsistencia.id ?? randomUUID();
+    this.anexar("inconsistencies.jsonl", { op: "insert", registro: { ...inconsistencia, id } });
+    return id;
+  }
+
+  async lerInconsistencias(projectId: string): Promise<InconsistenciaRegistro[]> {
+    return this.lerJsonl("inconsistencies.jsonl").filter((l) => l.op === "insert")
+      .map((l) => l.registro as unknown as InconsistenciaRegistro)
+      .filter((i) => i.project_id === projectId);
   }
 
   async maiorVersaoSpec(projectId: string, capitulo: number): Promise<number> {

@@ -8,7 +8,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { parsearArco } from "./arco.js";
 import type { BriefingFundacao } from "./briefing.js";
-import { compilarPacote } from "./compilador.js";
+import { compilarPacote, type Instrucao, type SecaoContexto } from "./compilador.js";
 import { validarSaidaJson } from "./gates.js";
 import type { Gravador } from "./gravador.js";
 import { hashJsonCanonico } from "./hash.js";
@@ -161,6 +161,9 @@ export interface DepsFundacao {
   /** Dono e projeto: necessários para publicar os documentos no Storage (D7). */
   ownerId?: string | null;
   projectId?: string | null;
+  /** Incrementos aprovados, ja sanitizados pela fronteira de integracao. */
+  instrucoesPersona?: Instrucao[];
+  insumosPreOutline?: SecaoContexto[];
 }
 
 export interface ResultadoPortao {
@@ -364,6 +367,8 @@ export async function gerarFundacaoV2(
       hash: hashJsonCanonico(perfilTexto),
       validado: true,
     },
+    instrucoesAutor: deps.instrucoesPersona,
+    fatos: deps.insumosPreOutline,
   });
   if (!comp.ok) {
     throw new ErroEngine({
