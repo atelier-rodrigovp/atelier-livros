@@ -37,9 +37,8 @@ for (const table of ["engine_literary_artifacts", "engine_temporal_facts", "engi
 if (!/enable row level security/i.test(increment) || !/create policy owner_all/i.test(increment)) {
   throw new Error("RLS/policy owner_all ausente");
 }
-if (!/severity\s*<>\s*'blocker'/i.test(increment)) {
+if (!/severity\s*<>\s*'blocker'/i.test(increment) || !/prior_evidence\s*\?\s*'trecho'/i.test(increment) || !/later_evidence\s*\?\s*'trecho'/i.test(increment)) {
   throw new Error("invariante de duas evidências para blocker ausente");
 }
 
 console.log(`manifesto válido: ${manifest.migrations.length} migrações; incremento aditivo, indexado e protegido por RLS`);
-

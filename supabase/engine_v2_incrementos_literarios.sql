@@ -61,7 +61,7 @@ create table if not exists public.engine_inconsistencies (
   project_id uuid not null references public.projects(id) on delete cascade,
   family text not null,
   subtype text not null,
-  severity text not null check (severity in ('signal', 'warning', 'blocker')),
+  severity text not null check (severity in ('sinal', 'menor', 'maior', 'blocker')),
   prior_fact jsonb not null,
   prior_evidence jsonb not null,
   contradiction jsonb not null,
@@ -75,7 +75,12 @@ create table if not exists public.engine_inconsistencies (
   disposition text not null,
   source_hashes text[] not null,
   created_at timestamptz not null default now(),
-  check (severity <> 'blocker' or (jsonb_array_length(prior_evidence) > 0 and jsonb_array_length(later_evidence) > 0))
+  check (
+    severity <> 'blocker' or (
+      jsonb_typeof(prior_evidence) = 'object' and prior_evidence ? 'trecho' and
+      jsonb_typeof(later_evidence) = 'object' and later_evidence ? 'trecho'
+    )
+  )
 );
 
 create index if not exists engine_inconsistencies_project_idx
@@ -103,4 +108,3 @@ begin
     end if;
   end loop;
 end $$;
-
