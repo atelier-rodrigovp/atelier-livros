@@ -175,7 +175,7 @@ export interface InconsistenciaV2 {
   detector_version: string;
   disposition: string;
   source_hashes: string[];
-  occurrence_hash: string | null;
+  occurrence_hash?: string | null;
   created_at: string;
 }
 

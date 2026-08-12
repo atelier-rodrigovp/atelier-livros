@@ -24,6 +24,7 @@ function hashStr(s: string) {
 }
 
 // Gradiente determinístico a partir de uma semente (reuso no hero do catálogo).
+// eslint-disable-next-line react-refresh/only-export-components -- helper puro compartilhado com o catálogo
 export function paletaDe(seed: string): [string, string] {
   return PALETAS[hashStr(seed) % PALETAS.length] as [string, string];
 }
