@@ -8,6 +8,11 @@ independente foi registrada até este relatório.
 
 Baseline: `origin/master@9d0d272e898aa737a7a36fd8876eb015c06805ca`.
 
+Também estão `pronto_para_critica`, sem aprovação: N2, N3, N4, N5, N6, N7,
+N8, N9 e N10. N15 tem apenas a preparação `pronto_para_critica`, ainda
+condicionada a N14 e sem aplicação remota. N11–N14 e N16–N18 permanecem
+bloqueados pelas dependências do grafo.
+
 ## Evidências reproduzíveis coletadas
 
 | Comando | Resultado relevante |
@@ -65,10 +70,30 @@ Fatos arquiteturais observados:
 
 ## Próxima ação permitida pelo grafo
 
-Submeter N0 e N1 a dois críticos independentes. Se ambos satisfizerem a barra
-sobre arquivos idênticos, N2, N4, N6, N8 e N10 podem abrir em paralelo conforme
-o ownership registrado. Até lá, esses nós permanecem bloqueados por dependência.
+Submeter N0–N10 e a preparação N15 a críticos independentes nos respectivos
+commits, preservando o mesmo conjunto de arquivos entre as duas críticas. A
+integração N11 só pode começar quando todos os predecessores satisfizerem a
+barra. A preparação N15 não antecipa N14 e não autoriza SQL remoto.
 
 O ledger JSON é a fonte estruturada de rodadas; o grafo Markdown contém o
 contrato completo e as fronteiras de arquivos. Este relatório resume evidências
 públicas e não substitui parecer crítico.
+
+## Entregas de builders registradas
+
+| Nós | Commit(s) | Evidência de teste recebida | Lacuna antes de avançar |
+|---|---|---|---|
+| N2/N3 | `d5f6c04` | 13 testes | duas críticas; integração N11 |
+| N4/N5 | `8ed520e` | 16 focais | duas críticas; reconciliar sinais/editor em N11 |
+| N6/N7 | `3c30596` | 13 focais e 1.029 V2 | duas críticas; integração N11 |
+| N8/N9 | `aeb07bb` | 15 focais | duas críticas; ligação pre-outline em N11 |
+| N10 | `8e8c1ae` | 5 focais | duas críticas; integração N11 |
+| N15 preparação | `51fe65c`, `c15e813` | `npm run test:migrations`: 12 migrations; aditiva, indexada e com RLS | N14, duas críticas, freeze e aplicação remota |
+
+Todos os commits constavam como ancestrais do HEAD `8e8c1ae` na reconciliação.
+Os números acima são evidência recebida dos builders, não repetição independente
+nem parecer do supervisor.
+
+O teste de migrations foi repetido localmente e passou. Na mesma verificação,
+o worktree já continha edits concorrentes de integração, persistência e UI;
+portanto nenhuma rodada crítica deve iniciar antes de commit e freeze explícito.

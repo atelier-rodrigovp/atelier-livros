@@ -1,6 +1,6 @@
 {
   "schema": "gauntlet-ledger/v1",
-  "updated_at": "2026-08-11T00:00:00-03:00",
+  "updated_at": "2026-08-11T12:00:00-03:00",
   "baseline": {
     "ref": "origin/master",
     "sha": "9d0d272e898aa737a7a36fd8876eb015c06805ca",
@@ -68,20 +68,20 @@
   "nodes": [
     {"id":"N0","name":"baseline","status":"pronto_para_critica","owner":"supervisor","sha":"9d0d272e898aa737a7a36fd8876eb015c06805ca","critical_reviews":0},
     {"id":"N1","name":"schemas_e_contratos","status":"pronto_para_critica","owner":"contratos","sha":"9d0d272e898aa737a7a36fd8876eb015c06805ca","critical_reviews":0},
-    {"id":"N2","name":"grafo_temporal","status":"bloqueado_por_dependencia","owner":"temporal","critical_reviews":0},
-    {"id":"N3","name":"taxonomia_19_inconsistencias","status":"bloqueado_por_dependencia","owner":"inconsistencias","critical_reviews":0},
-    {"id":"N4","name":"variancia_ritmo_e_5_tiques","status":"bloqueado_por_dependencia","owner":"ritmo","critical_reviews":0},
-    {"id":"N5","name":"contribuicao_delecao_12_classes","status":"bloqueado_por_dependencia","owner":"contribuicao","critical_reviews":0},
-    {"id":"N6","name":"15_operacoes_cirurgicas","status":"bloqueado_por_dependencia","owner":"operacoes","critical_reviews":0},
-    {"id":"N7","name":"pairwise_duas_ordens","status":"bloqueado_por_dependencia","owner":"pairwise","critical_reviews":0},
-    {"id":"N8","name":"persona_cinco_camadas","status":"bloqueado_por_dependencia","owner":"persona","critical_reviews":0},
-    {"id":"N9","name":"mapa_diferenciacao_v1","status":"bloqueado_por_dependencia","owner":"diferenciacao","critical_reviews":0},
-    {"id":"N10","name":"factcheck_externo_10_etapas","status":"bloqueado_por_dependencia","owner":"factcheck","critical_reviews":0},
+    {"id":"N2","name":"grafo_temporal","status":"pronto_para_critica","owner":"temporal","sha":"d5f6c04d30653fcb59dfd76bc5f0bf233cf8649c","critical_reviews":0},
+    {"id":"N3","name":"taxonomia_19_inconsistencias","status":"pronto_para_critica","owner":"inconsistencias","sha":"d5f6c04d30653fcb59dfd76bc5f0bf233cf8649c","critical_reviews":0},
+    {"id":"N4","name":"variancia_ritmo_e_5_tiques","status":"pronto_para_critica","owner":"ritmo","sha":"8ed520ea26e2257a59ac628c157d9d17404abf62","critical_reviews":0},
+    {"id":"N5","name":"contribuicao_delecao_12_classes","status":"pronto_para_critica","owner":"contribuicao","sha":"8ed520ea26e2257a59ac628c157d9d17404abf62","critical_reviews":0},
+    {"id":"N6","name":"15_operacoes_cirurgicas","status":"pronto_para_critica","owner":"operacoes","sha":"3c3059621ea6c4bc7432eea1feab279afef9172a","critical_reviews":0},
+    {"id":"N7","name":"pairwise_duas_ordens","status":"pronto_para_critica","owner":"pairwise","sha":"3c3059621ea6c4bc7432eea1feab279afef9172a","critical_reviews":0},
+    {"id":"N8","name":"persona_cinco_camadas","status":"pronto_para_critica","owner":"persona","sha":"aeb07bbe972af4fcf9b1899a2f55b38d7e7f3cb3","critical_reviews":0},
+    {"id":"N9","name":"mapa_diferenciacao_v1","status":"pronto_para_critica","owner":"diferenciacao","sha":"aeb07bbe972af4fcf9b1899a2f55b38d7e7f3cb3","critical_reviews":0},
+    {"id":"N10","name":"factcheck_externo_10_etapas","status":"pronto_para_critica","owner":"factcheck","sha":"8e8c1ae61430ccdf211233f5d7ba039ae5c1df55","critical_reviews":0},
     {"id":"N11","name":"pipeline","status":"bloqueado_por_dependencia","owner":"integrador_worker","critical_reviews":0},
     {"id":"N12","name":"persistencia","status":"bloqueado_por_dependencia","owner":"persistencia","critical_reviews":0},
     {"id":"N13","name":"ui","status":"bloqueado_por_dependencia","owner":"frontend","critical_reviews":0},
     {"id":"N14","name":"smoothing","status":"bloqueado_por_dependencia","owner":"smoothing","critical_reviews":0},
-    {"id":"N15","name":"supabase","status":"bloqueado_por_dependencia","owner":"banco","critical_reviews":0},
+    {"id":"N15","name":"supabase","status":"preparacao_pronta_para_critica","owner":"banco","sha":"c15e8132439f706721457aa066b80b7866d55e33","critical_reviews":0,"dependency_pending":"N14","remote_applied":false},
     {"id":"N16","name":"ci_git","status":"bloqueado_por_dependencia","owner":"release","critical_reviews":0},
     {"id":"N17","name":"front_worker","status":"bloqueado_por_dependencia","owner":"operador","critical_reviews":0},
     {"id":"N18","name":"smoke","status":"bloqueado_por_dependencia","owner":"operador_smoke","critical_reviews":0}
@@ -146,6 +146,36 @@
         "baseline possui ledger de runs/reviews, estado canonico, pipeline unico e historico append-only"
       ],
       "timestamp": "2026-08-11T00:00:00-03:00"
+    },
+    {
+      "node":"N2","round":1,"builder":"builder-temporal-inconsistencias","critic":null,"sha":"d5f6c04d30653fcb59dfd76bc5f0bf233cf8649c","bar":"aguardando_2_criticas_independentes","commands":["git show --stat d5f6c04"],"tests":["13 testes reportados para N2/N3"],"score":null,"blockers":[],"gap":"criticas independentes e integracao N11 pendentes","verdict":null,"justification":"grafo temporal commitado; sem avaliacao do supervisor","evidence":["worker/src/v2/grafo-temporal.ts","worker/src/v2/grafo-temporal.test.ts","N2/N3: 4 arquivos, 597 insercoes"],"timestamp":"2026-08-11T12:00:00-03:00"
+    },
+    {
+      "node":"N3","round":1,"builder":"builder-temporal-inconsistencias","critic":null,"sha":"d5f6c04d30653fcb59dfd76bc5f0bf233cf8649c","bar":"aguardando_2_criticas_independentes","commands":["git show --stat d5f6c04"],"tests":["13 testes reportados para N2/N3"],"score":null,"blockers":[],"gap":"criticas independentes e integracao N11 pendentes","verdict":null,"justification":"taxonomia de inconsistencias commitada; sem avaliacao do supervisor","evidence":["worker/src/v2/inconsistencias.ts","worker/src/v2/inconsistencias.test.ts","N2/N3: 4 arquivos, 597 insercoes"],"timestamp":"2026-08-11T12:00:00-03:00"
+    },
+    {
+      "node":"N4","round":1,"builder":"builder-ritmo-contribuicao","critic":null,"sha":"8ed520ea26e2257a59ac628c157d9d17404abf62","bar":"aguardando_2_criticas_independentes","commands":["git show --stat 8ed520e"],"tests":["16 testes focais reportados para N4/N5"],"score":null,"blockers":[],"gap":"criticas e reconciliacao dos seams em N11","verdict":null,"justification":"ritmo e tiques commitados; sem avaliacao do supervisor","evidence":["worker/src/v2/ritmo-prosa.ts","worker/src/v2/tiques-emergentes.ts","worker/src/v2/sinais.ts recebeu integracao"],"timestamp":"2026-08-11T12:00:00-03:00"
+    },
+    {
+      "node":"N5","round":1,"builder":"builder-ritmo-contribuicao","critic":null,"sha":"8ed520ea26e2257a59ac628c157d9d17404abf62","bar":"aguardando_2_criticas_independentes","commands":["git show --stat 8ed520e"],"tests":["16 testes focais reportados para N4/N5"],"score":null,"blockers":[],"gap":"criticas e reconciliacao editorial em N11","verdict":null,"justification":"contribuicao e ligacao editorial commitadas; sem avaliacao do supervisor","evidence":["worker/src/v2/contribuicao-prosa.ts","worker/src/v2/integracao.ts","worker/src/v2/revisor.ts","worker/src/v2/tarefas.ts"],"timestamp":"2026-08-11T12:00:00-03:00"
+    },
+    {
+      "node":"N6","round":1,"builder":"builder-operacoes-pairwise","critic":null,"sha":"3c3059621ea6c4bc7432eea1feab279afef9172a","bar":"aguardando_2_criticas_independentes","commands":["git show --stat 3c30596"],"tests":["13 focais e 1029 V2 reportados para N6/N7"],"score":null,"blockers":[],"gap":"criticas independentes e integracao N11 pendentes","verdict":null,"justification":"operacoes cirurgicas commitadas; sem avaliacao do supervisor","evidence":["worker/src/v2/operacoes-cirurgicas.ts","worker/src/v2/operacoes-cirurgicas.test.ts"],"timestamp":"2026-08-11T12:00:00-03:00"
+    },
+    {
+      "node":"N7","round":1,"builder":"builder-operacoes-pairwise","critic":null,"sha":"3c3059621ea6c4bc7432eea1feab279afef9172a","bar":"aguardando_2_criticas_independentes","commands":["git show --stat 3c30596"],"tests":["13 focais e 1029 V2 reportados para N6/N7"],"score":null,"blockers":[],"gap":"criticas independentes e integracao N11 pendentes","verdict":null,"justification":"pairwise commitado; sem avaliacao do supervisor","evidence":["worker/src/v2/pairwise.ts","worker/src/v2/pairwise.test.ts"],"timestamp":"2026-08-11T12:00:00-03:00"
+    },
+    {
+      "node":"N8","round":1,"builder":"builder-persona-diferenciacao","critic":null,"sha":"aeb07bbe972af4fcf9b1899a2f55b38d7e7f3cb3","bar":"aguardando_2_criticas_independentes","commands":["git show --stat aeb07bb"],"tests":["15 testes focais reportados para N8/N9"],"score":null,"blockers":[],"gap":"criticas independentes e integracao N11 pendentes","verdict":null,"justification":"persona persistente commitada; sem avaliacao do supervisor","evidence":["worker/src/v2/persona-persistente.ts","worker/src/v2/persona-persistente.test.ts"],"timestamp":"2026-08-11T12:00:00-03:00"
+    },
+    {
+      "node":"N9","round":1,"builder":"builder-persona-diferenciacao","critic":null,"sha":"aeb07bbe972af4fcf9b1899a2f55b38d7e7f3cb3","bar":"aguardando_2_criticas_independentes","commands":["git show --stat aeb07bb"],"tests":["15 testes focais reportados para N8/N9"],"score":null,"blockers":[],"gap":"criticas e integracao pre-outline em N11","verdict":null,"justification":"mapa de diferenciacao commitado; sem avaliacao do supervisor","evidence":["worker/src/v2/mapa-diferenciacao.ts","worker/src/v2/mapa-diferenciacao.test.ts"],"timestamp":"2026-08-11T12:00:00-03:00"
+    },
+    {
+      "node":"N10","round":1,"builder":"builder-factcheck","critic":null,"sha":"8e8c1ae61430ccdf211233f5d7ba039ae5c1df55","bar":"aguardando_2_criticas_independentes","commands":["git show --stat 8e8c1ae"],"tests":["5 testes focais reportados"],"score":null,"blockers":[],"gap":"criticas independentes e integracao N11 pendentes","verdict":null,"justification":"fact-check externo configuravel commitado; sem avaliacao do supervisor","evidence":["worker/src/v2/factcheck-externo.ts","worker/src/v2/factcheck-externo.test.ts","HEAD em 8e8c1ae"],"timestamp":"2026-08-11T12:00:00-03:00"
+    },
+    {
+      "node":"N15","round":1,"builder":"builder-supabase-preparacao","critic":null,"sha":"c15e8132439f706721457aa066b80b7866d55e33","bar":"preparacao_aguardando_2_criticas_e_N14","commands":["npm run test:migrations","git show --stat 51fe65c","git show --stat c15e813"],"tests":["npm run test:migrations repetido localmente: manifesto valido com 12 migracoes; incremento aditivo, indexado e protegido por RLS"],"score":null,"blockers":[],"gap":"N14, criticas, worktree congelado e aplicacao remota pendentes","verdict":null,"justification":"migration e harness preparados sem afirmar aplicacao; sem avaliacao do supervisor","evidence":["supabase/engine_v2_incrementos_literarios.sql","supabase/migrations.manifest.json","tools/test-migrations.mjs","docs/runbook-migrations.md","package.json expoe test:migrations"],"timestamp":"2026-08-11T12:00:00-03:00"
     }
   ]
 }

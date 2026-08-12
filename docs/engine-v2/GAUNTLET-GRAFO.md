@@ -237,3 +237,24 @@ duas críticas do mesmo nó.
   ownership e testes de contrato propostos.
 - Ambos estão apenas `pronto_para_critica`; aprovação depende integralmente da
   barra imutável e de críticos externos.
+
+## Checkpoint público dos builders — 2026-08-11
+
+Os commits abaixo são ancestrais do HEAD `8e8c1ae`. Resultado de builder e
+teste verde tornam o nó elegível para crítica; não constituem aprovação.
+
+| Nós | Commit | Mudança pública | Testes reportados | Estado do Gauntlet |
+|---|---|---|---|---|
+| N2/N3 | `d5f6c04` | grafo temporal e taxonomia de inconsistências; 4 arquivos, 597 inserções | 13 | `pronto_para_critica` |
+| N4/N5 | `8ed520e` | ritmo, cinco tiques, contribuição e ligação a sinais/editor; 11 arquivos | 16 focais | `pronto_para_critica` |
+| N6/N7 | `3c30596` | operações cirúrgicas e pairwise; 4 arquivos, 767 inserções | 13 focais; 1.029 V2 | `pronto_para_critica` |
+| N8/N9 | `aeb07bb` | persona persistente e mapa de diferenciação; 4 arquivos, 491 inserções | 15 focais | `pronto_para_critica` |
+| N10 | `8e8c1ae` | fact-check externo configurável; 2 arquivos, 459 inserções | 5 focais | `pronto_para_critica` |
+| N15 (preparação) | `51fe65c` + `c15e813` | migration aditiva, manifesto, runbook e teste; correção do contrato de evidência | `npm run test:migrations` | `preparacao_pronta_para_critica` |
+
+N15 continua com a dependência formal de N14 e não autoriza aplicação remota.
+N4/N5 já tocaram `integracao.ts`, `revisor.ts`, `sinais.ts` e `tarefas.ts`; N11
+deve tratar esses edits como entrada explícita de integração, conferir o
+pipeline fim a fim e impedir uma segunda ligação concorrente. N11 permanece
+bloqueado até as críticas exigidas dos predecessores e o congelamento do mesmo
+SHA/conjunto de arquivos.
