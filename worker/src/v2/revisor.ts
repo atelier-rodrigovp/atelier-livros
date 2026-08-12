@@ -197,7 +197,8 @@ export function ehSinalEscalar(nome: string): boolean {
     n.includes("percent") ||
     n.includes("declarativas") ||
     n.includes("dialogo") ||
-    n.includes("interioridade")
+    n.includes("interioridade") ||
+    n === "ritmo variacao cv"
   );
 }
 

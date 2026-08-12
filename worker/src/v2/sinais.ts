@@ -17,6 +17,9 @@ import {
   type OrcamentoCadencia,
 } from "../maneirismo.js";
 import type { SkillContract } from "./tipos.js";
+import { diagnosticarVarianciaRitmo } from "./ritmo-prosa.js";
+import { analisarContribuicaoParagrafos } from "./contribuicao-prosa.js";
+import { detectarTiquesEmergentes } from "./tiques-emergentes.js";
 
 // Contagem local: lib.ts arrasta supabase/.env; módulos v2 permanecem puros.
 function countWords(texto: string): number {
@@ -166,6 +169,23 @@ export function medirSinais(
       ? []
       : t.todosExemplos ?? t.exemplos;
     out.push({ sinal: `cadencia.${t.nome}`, valor: t.n, cota: declarou ? { max: t.alvo } : undefined, fora_da_cota: declarou && t.acima, exemplos });
+  }
+
+  // Diagnósticos novos permanecem FORA do corpus v1 congelado. Em produção são
+  // sinais consultivos; só uma cota explícita no contrato da skill pode marcá-los fora.
+  if (!opts?.compatibilidadeCorpusV1) {
+    const ritmo = diagnosticarVarianciaRitmo(texto);
+    out.push(medir("ritmo.variacao_cv", ritmo.geral.coeficienteVariacao, []));
+    out.push(medir("ritmo.uniformidade_sequencias", ritmo.sequenciasUniformes.length, ritmo.sequenciasUniformes.map((x) => x.trecho)));
+    out.push(medir("ritmo.alternancia_artificial", ritmo.alternanciasArtificiais.length, ritmo.alternanciasArtificiais.map((x) => x.trecho)));
+
+    const contribuicao = analisarContribuicaoParagrafos(texto);
+    out.push(medir("contribuicao.candidatos_delecao", contribuicao.candidatos.length, contribuicao.candidatos.map((x) => `parágrafo ${x.paragrafo}: ${x.trecho}`)));
+
+    for (const t of detectarTiquesEmergentes(texto)) {
+      const cota = cotaDeclarada(contrato, t.tipo.replaceAll("_", "-"));
+      out.push(medir(`tique_emergente.${t.tipo}.${t.chave}`, t.n, t.ocorrencias, cota));
+    }
   }
 
   // Muleta genérica: a regra `muleta-coisa` do romantasy declarava cota e NÃO

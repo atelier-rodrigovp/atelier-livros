@@ -272,6 +272,7 @@ export function tarefaEditorEstrutural(totalCaps: number, contrato: SkillContrac
     `REGRAS DURAS:`,
     `- PROIBIDO escrever ou reescrever prosa. O worker pré-valida qualquer fusão pelo pipeline literário antes de promovê-la.`,
     `- "corte": SOMENTE com justificativa estrutural forte — capítulo redundante que não avança nenhum fio. "capitulos" lista o(s) número(s) a cortar.`,
+    `- Seções "TESTE DE CONTRIBUIÇÃO" são evidência consultiva por parágrafo. Candidato a deleção NÃO é autorização de corte: ausência de fato não significa vazio; atmosfera, voz, ritmo, preparação e transição também contribuem. Confirme no capítulo antes de propor.`,
     `- "fusao": dois ou mais capítulos ADJACENTES e em ordem crescente, quando cumprem a mesma unidade dramática e separados produzem repetição/queda de tensão. O primeiro número identifica a unidade resultante.`,
     `- "reordenacao": "nova_ordem" traz cada unidade sobrevivente exatamente uma vez: números cortados e números absorvidos por fusão (todos menos o primeiro de cada fusão) ficam de fora.`,
     `- Na dúvida, responda [{"tipo":"nenhuma","capitulos":[],"justificativa":"estrutura sólida; sem corte, fusão nem reordenação"}].`,

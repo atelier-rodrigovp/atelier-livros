@@ -34,6 +34,7 @@ import {
   type BriefingAutor,
 } from "./briefing.js";
 import { garantirEdicaoOrigem, marcarEdicaoEmRevisao, sincronizarCapitulosAprovados } from "./capitulos-db.js";
+import { analisarContribuicaoParagrafos, resumoContribuicaoParaEditor } from "./contribuicao-prosa.js";
 import { gravarCustoV2Projeto } from "./custo-persistencia.js";
 import {
   aplicarEdicaoEstrutural,
@@ -857,6 +858,13 @@ export async function executarEscritaV2(job: Job): Promise<ResultadoRoteado | vo
   }
   const secoesCaps: SecaoContexto[] = [];
   for (let n = 1; n <= total; n++) {
+    const caminhoCapitulo = path.join(deps.dirManuscrito, `capitulo-${String(n).padStart(2, "0")}.md`);
+    let textoCapitulo = "";
+    try {
+      textoCapitulo = await fs.readFile(caminhoCapitulo, "utf8");
+    } catch {
+      // O comportamento prévio já tolerava capítulo ausente nesta coleta; gates posteriores o auditam.
+    }
     const ficha = await persistencia.lerFichaMaisRecente(projectId, n);
     if (ficha) {
       secoesCaps.push({ titulo: `CAPÍTULO ${n} — FICHA`, texto: JSON.stringify(ficha, null, 2), fonte: `spec:${n}` });
@@ -864,12 +872,18 @@ export async function executarEscritaV2(job: Job): Promise<ResultadoRoteado | vo
       // Sem ficha persistida: usa as primeiras ~150 palavras da prosa como resumo estrutural.
       let resumo = "";
       try {
-        const t = await fs.readFile(path.join(deps.dirManuscrito, `capitulo-${String(n).padStart(2, "0")}.md`), "utf8");
-        resumo = t.split(/\s+/).filter(Boolean).slice(0, 150).join(" ");
+        resumo = textoCapitulo.split(/\s+/).filter(Boolean).slice(0, 150).join(" ");
       } catch {
         /* capítulo ausente no disco: seção fica vazia */
       }
       secoesCaps.push({ titulo: `CAPÍTULO ${n} — ABERTURA`, texto: resumo, fonte: `capitulo:${n}` });
+    }
+    if (textoCapitulo) {
+      secoesCaps.push({
+        titulo: `CAPÍTULO ${n} — TESTE DE CONTRIBUIÇÃO`,
+        texto: resumoContribuicaoParaEditor(analisarContribuicaoParagrafos(textoCapitulo)),
+        fonte: `contribuicao:${n}`,
+      });
     }
   }
 
