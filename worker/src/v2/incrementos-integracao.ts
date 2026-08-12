@@ -99,7 +99,25 @@ export async function carregarInsumoDiferenciacaoObrigatorio(
     throw new ErroIntegracaoIncrementos("MAPA_DIFERENCIACAO_AUSENTE", "fundacao exige mapa de diferenciacao aprovado ou opt-out justificado");
   }
   try {
-    return insumoDiferenciacaoParaFundacao(artefato.content as MapaDiferenciacao);
+    const conteudo = artefato.content as MapaDiferenciacao;
+    // A UI aprova a versao imutavel na linha para nao alterar o content_hash.
+    // O dominio exige a aprovacao junto do mapa; materializamos essa visao
+    // somente em memoria, vinculada ao mesmo hash ja conferido acima.
+    const mapa = conteudo.aprovacao || artefato.status !== "approved"
+      ? conteudo
+      : {
+          ...conteudo,
+          aprovacao: {
+            schema: "mapa-diferenciacao-aprovado/v1" as const,
+            hash: artefato.content_hash,
+            aprovado_por: artefato.approved_by ?? "",
+            aprovado_em: artefato.approved_at ?? "",
+          },
+        };
+    if (artefato.status === "approved" && !mapa.aprovacao?.aprovado_por) {
+      throw new Error("mapa aprovado sem identidade do autor na linha");
+    }
+    return insumoDiferenciacaoParaFundacao(mapa);
   } catch (e) {
     throw new ErroIntegracaoIncrementos("MAPA_DIFERENCIACAO_INVALIDO", (e as Error).message);
   }
@@ -118,6 +136,12 @@ function confiancaNumerica(c: EstadoTemporal["confianca"]): number {
   return c === "alta" ? 0.9 : c === "media" ? 0.65 : 0.35;
 }
 
+/** UUID estavel derivado de sha256: concorrencia converge na PK sem apagar legado. */
+function uuidDeterministico(hash: string): string {
+  const h = hash.toLowerCase().replace(/[^0-9a-f]/g, "").padEnd(32, "0").slice(0, 32);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
 export async function persistirGrafoTemporal(
   persistencia: PersistenciaV2,
   projectId: string,
@@ -127,7 +151,9 @@ export async function persistirGrafoTemporal(
   const ids: string[] = [];
   for (const estado of grafo.estados) {
     const origem = { ...estado.origem, logical_id: estado.id, derivado_de: estado.derivadoDe, estado: estado.estado };
+    const sourceHash = hashJsonCanonico({ estado, projectId });
     const registro: FatoTemporalRegistro = {
+      id: uuidDeterministico(sourceHash),
       project_id: projectId,
       entity_key: estado.entidade,
       attribute: estado.atributo,
@@ -141,7 +167,7 @@ export async function persistirGrafoTemporal(
       origin: origem,
       supersedes_id: estado.substitui,
       contradicts_ids: [...estado.contradiz],
-      source_hash: hashJsonCanonico({ estado, projectId }),
+      source_hash: sourceHash,
       invalidated_at: estado.estado === "invalidado" ? new Date().toISOString() : null,
     };
     ids.push(await inserir(registro));
@@ -195,7 +221,10 @@ export async function persistirInconsistencias(
       detector_version: o.versaoDetector,
       disposition: o.disposicao,
       source_hashes: [o.evidenciaAnterior?.artefato, o.evidenciaPosterior?.artefato].filter((x): x is string => Boolean(x)),
+      occurrence_hash: "",
     };
+    registro.occurrence_hash = hashJsonCanonico({ ...registro, occurrence_hash: undefined });
+    registro.id = uuidDeterministico(registro.occurrence_hash);
     ids.push(await inserir(registro));
   }
   return { ids, blockers: normalizadas.filter(blockerComprovado) };

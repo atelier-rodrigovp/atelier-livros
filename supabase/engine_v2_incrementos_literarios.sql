@@ -1,6 +1,8 @@
 -- Engine V2 — incrementos literários (aditivo, idempotente e owner-scoped).
 -- Aplicar em uma transação após supabase/engine_v2_historico.sql.
 
+begin;
+
 create table if not exists public.engine_literary_artifacts (
   id uuid primary key default gen_random_uuid(),
   owner uuid not null default auth.uid(),
@@ -55,6 +57,8 @@ create index if not exists engine_temporal_facts_lookup_idx
   on public.engine_temporal_facts (owner, project_id, entity_key, attribute, valid_from_chapter, valid_until_chapter);
 create index if not exists engine_temporal_facts_source_hash_idx
   on public.engine_temporal_facts (owner, project_id, source_hash);
+create index if not exists engine_temporal_facts_idempotency_idx
+  on public.engine_temporal_facts (owner, project_id, source_hash);
 
 create table if not exists public.engine_inconsistencies (
   id uuid primary key default gen_random_uuid(),
@@ -75,6 +79,7 @@ create table if not exists public.engine_inconsistencies (
   detector_version text not null,
   disposition text not null,
   source_hashes text[] not null,
+  occurrence_hash text not null,
   created_at timestamptz not null default now(),
   check (
     severity <> 'blocker' or (
@@ -84,8 +89,14 @@ create table if not exists public.engine_inconsistencies (
   )
 );
 
+-- Compatibilidade com instalacoes que criaram a tabela antes desta chave.
+alter table public.engine_inconsistencies
+  add column if not exists occurrence_hash text;
+
 create index if not exists engine_inconsistencies_project_idx
   on public.engine_inconsistencies (owner, project_id, severity, created_at desc);
+create index if not exists engine_inconsistencies_idempotency_idx
+  on public.engine_inconsistencies (owner, project_id, occurrence_hash);
 
 do $$
 declare table_name text;
@@ -109,3 +120,5 @@ begin
     end if;
   end loop;
 end $$;
+
+commit;

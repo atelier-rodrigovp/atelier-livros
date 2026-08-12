@@ -175,6 +175,7 @@ export interface InconsistenciaV2 {
   detector_version: string;
   disposition: string;
   source_hashes: string[];
+  occurrence_hash: string | null;
   created_at: string;
 }
 
@@ -296,7 +297,7 @@ export async function listarInconsistenciasV2(
 ): Promise<ConsultaV2<InconsistenciaV2[]>> {
   const { data, error } = await supabase
     .from("engine_inconsistencies")
-    .select("id,project_id,family,subtype,severity,prior_fact,prior_evidence,contradiction,later_evidence,chapters,offsets,explanation,confidence,detector,detector_version,disposition,source_hashes,created_at")
+    .select("id,project_id,family,subtype,severity,prior_fact,prior_evidence,contradiction,later_evidence,chapters,offsets,explanation,confidence,detector,detector_version,disposition,source_hashes,occurrence_hash,created_at")
     .eq("project_id", projectId)
     .order("created_at", { ascending: false })
     .limit(250);

@@ -54,6 +54,23 @@ describe("integracao dos incrementos literarios", () => {
     expect(JSON.stringify(insumo)).not.toContain("Autor X");
   });
 
+  it("materializa aprovacao hash-bound da linha sem alterar o conteudo", async () => {
+    const p = persistencia();
+    const mapa: MapaDiferenciacao = {
+      schema: "mapa-diferenciacao/v1", data: "2026-08-11", publico: "adultos", promessa: "tensao moral",
+      comparaveis: [{ id: "c1", titulo: "Referencia", autoria: "Autor", fonte_ids: ["f1"], posicionamento: "thriller" }],
+      fontes: [{ id: "f1", titulo: "catalogo", consultada_em: "2026-08-11", proveniencia: "editora" }],
+      semelhancas: ["pressao"], diferencas_verificaveis: [{ afirmacao: "estrutura em espiral", fonte_ids: ["f1"], criterio_verificacao: "outline" }],
+      territorio_saturado: ["amnesia"], elementos_proibidos: ["copiar"], promessa_autoral: "consequencias",
+    };
+    const linha = artefato("mapa-diferenciacao", mapa);
+    linha.approved_by = "autor-1";
+    linha.approved_at = "2026-08-11T12:00:00Z";
+    await persistirArtefatoLiterario(p, linha);
+    await expect(carregarInsumoDiferenciacaoObrigatorio(p, "p1")).resolves.toMatchObject({ mapa_hash: linha.content_hash });
+    expect((await p.lerArtefatoLiterarioMaisRecente("p1", "mapa-diferenciacao"))?.content).toEqual(mapa);
+  });
+
   it("converte persona aprovada em instrucoes, sem amostras de prosa", async () => {
     const p = persistencia();
     const persona: PersonaResolvida = {
@@ -88,8 +105,11 @@ describe("integracao dos incrementos literarios", () => {
       confianca: "media", origem: { tipo: "prosa", capitulo: 3 },
     });
     await persistirGrafoTemporal(p, "p1", grafo);
+    const idsRepetidos = await persistirGrafoTemporal(p, "p1", grafo);
     expect((await secaoAuditoriaLongitudinal(p, "p1"))?.texto).toContain("Lia.localizacao");
     const fatosPersistidos = await p.lerFatosTemporais("p1");
+    expect(fatosPersistidos).toHaveLength(3);
+    expect(idsRepetidos).toEqual(fatosPersistidos.map((f) => f.id));
     expect(fatosPersistidos.find((f) => f.valid_from_chapter === 2)?.supersedes_id).toBe(inicial.estado.id);
     expect(fatosPersistidos.find((f) => f.valid_from_chapter === 3)?.contradicts_ids).toEqual([grafo.estados[1].id]);
     const base = {
@@ -104,7 +124,12 @@ describe("integracao dos incrementos literarios", () => {
       { ...base, id: "i1", evidenciaAnterior, evidenciaPosterior: null },
       { ...base, id: "i2", evidenciaAnterior, evidenciaPosterior },
     ]);
+    const repeticao = await persistirInconsistencias(p, "p1", [
+      { ...base, id: "i1", evidenciaAnterior, evidenciaPosterior: null },
+      { ...base, id: "i2", evidenciaAnterior, evidenciaPosterior },
+    ]);
     expect(r.blockers.map((b) => b.id)).toEqual(["i2"]);
+    expect(repeticao.ids).toEqual(r.ids);
     expect((await p.lerInconsistencias("p1")).map((i) => i.severity)).toEqual(["maior", "blocker"]);
     expect((await secaoAuditoriaLongitudinal(p, "p1"))?.texto).toContain("INCONSISTENCIA cronologia_causalidade/tempo_absoluto");
   });

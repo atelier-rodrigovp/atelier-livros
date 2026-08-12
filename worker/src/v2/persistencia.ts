@@ -65,6 +65,8 @@ export interface InconsistenciaRegistro {
   detector_version: string;
   disposition: string;
   source_hashes: string[];
+  /** Chave canonica da ocorrencia para retomadas idempotentes. */
+  occurrence_hash: string;
 }
 
 /** Tabelas da engine V2 ainda não criadas no banco (DDL manual pendente). */
@@ -240,6 +242,13 @@ export class SupabasePersistencia implements PersistenciaV2 {
     return this.comRede(async () => {
       const { sb, OWNER } = await this.cliente();
       const { data, error } = await sb.from("engine_temporal_facts").insert({ ...fato, owner: OWNER }).select("id").single();
+      if (error?.code === "23505") {
+        const existente = await sb.from("engine_temporal_facts").select("id")
+          .eq("owner", OWNER).eq("project_id", fato.project_id)
+          .eq(fato.id ? "id" : "source_hash", fato.id ?? fato.source_hash).maybeSingle();
+        this.conferir(existente.error, "engine_temporal_facts.select_idempotente");
+        if (existente.data) return (existente.data as { id: string }).id;
+      }
       this.conferir(error, "engine_temporal_facts.insert");
       return (data as { id: string }).id;
     });
@@ -259,6 +268,13 @@ export class SupabasePersistencia implements PersistenciaV2 {
     return this.comRede(async () => {
       const { sb, OWNER } = await this.cliente();
       const { data, error } = await sb.from("engine_inconsistencies").insert({ ...inconsistencia, owner: OWNER }).select("id").single();
+      if (error?.code === "23505") {
+        const existente = await sb.from("engine_inconsistencies").select("id")
+          .eq("owner", OWNER).eq("project_id", inconsistencia.project_id)
+          .eq(inconsistencia.id ? "id" : "occurrence_hash", inconsistencia.id ?? inconsistencia.occurrence_hash).maybeSingle();
+        this.conferir(existente.error, "engine_inconsistencies.select_idempotente");
+        if (existente.data) return (existente.data as { id: string }).id;
+      }
       this.conferir(error, "engine_inconsistencies.insert");
       return (data as { id: string }).id;
     });
@@ -483,6 +499,11 @@ export class DiscoPersistencia implements PersistenciaV2 {
   }
 
   async inserirFatoTemporal(fato: FatoTemporalRegistro): Promise<string> {
+    const existente = this.lerJsonl("temporal-facts.jsonl")
+      .filter((l): l is Extract<LinhaJsonl, { op: "insert" }> => l.op === "insert")
+      .map((l) => l.registro as unknown as FatoTemporalRegistro)
+      .find((f) => f.project_id === fato.project_id && f.source_hash === fato.source_hash);
+    if (existente?.id) return existente.id;
     const id = fato.id ?? randomUUID();
     this.anexar("temporal-facts.jsonl", { op: "insert", registro: { ...fato, id } });
     return id;
@@ -495,6 +516,11 @@ export class DiscoPersistencia implements PersistenciaV2 {
   }
 
   async inserirInconsistencia(inconsistencia: InconsistenciaRegistro): Promise<string> {
+    const existente = this.lerJsonl("inconsistencies.jsonl")
+      .filter((l): l is Extract<LinhaJsonl, { op: "insert" }> => l.op === "insert")
+      .map((l) => l.registro as unknown as InconsistenciaRegistro)
+      .find((i) => i.project_id === inconsistencia.project_id && i.occurrence_hash === inconsistencia.occurrence_hash);
+    if (existente?.id) return existente.id;
     const id = inconsistencia.id ?? randomUUID();
     this.anexar("inconsistencies.jsonl", { op: "insert", registro: { ...inconsistencia, id } });
     return id;
