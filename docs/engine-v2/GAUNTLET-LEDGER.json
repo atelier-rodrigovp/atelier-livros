@@ -1,0 +1,151 @@
+{
+  "schema": "gauntlet-ledger/v1",
+  "updated_at": "2026-08-11T00:00:00-03:00",
+  "baseline": {
+    "ref": "origin/master",
+    "sha": "9d0d272e898aa737a7a36fd8876eb015c06805ca",
+    "head_equal": true,
+    "master_equal": true,
+    "worktree_initially_clean": true
+  },
+  "bar": {
+    "critics_required": 2,
+    "independent": true,
+    "builder_cannot_review": true,
+    "supervisor_cannot_review": true,
+    "verdict_required": "IMPRESSED",
+    "minimum_score_each": 95,
+    "same_sha_and_files_between_reviews": true,
+    "tests_green": true,
+    "blockers_allowed": 0,
+    "scorecard": {
+      "completude": 20,
+      "arquitetura": 15,
+      "compatibilidade": 10,
+      "evidencia": 10,
+      "testes_e_falsos_positivos": 15,
+      "persistencia_e_seguranca": 10,
+      "ux_e_observabilidade": 10,
+      "operacao_e_rollback": 10
+    }
+  },
+  "blocked_states": [
+    "self-review",
+    "pipeline_desconectado",
+    "ui_falsa",
+    "migracao_destrutiva_ou_sem_rls",
+    "regressao",
+    "gate_sem_calibracao",
+    "contradicao_blocker_com_menos_de_duas_evidencias",
+    "rewrite_silencioso",
+    "pairwise_sem_duas_ordens",
+    "modelo_ou_skill_hardcoded",
+    "teste_tautologico",
+    "sql_requerido_nao_aplicado",
+    "ci_deploy_worker_smoke_ou_worktree_pendente"
+  ],
+  "graph": {
+    "N0": [],
+    "N1": ["N0"],
+    "N2": ["N1"],
+    "N3": ["N2"],
+    "N4": ["N1"],
+    "N5": ["N4"],
+    "N6": ["N1"],
+    "N7": ["N6"],
+    "N8": ["N1"],
+    "N9": ["N8"],
+    "N10": ["N1"],
+    "N11": ["N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10"],
+    "N12": ["N11"],
+    "N13": ["N11"],
+    "N14": ["N12", "N13"],
+    "N15": ["N14"],
+    "N16": ["N14"],
+    "N17": ["N15", "N16"],
+    "N18": ["N17"]
+  },
+  "nodes": [
+    {"id":"N0","name":"baseline","status":"pronto_para_critica","owner":"supervisor","sha":"9d0d272e898aa737a7a36fd8876eb015c06805ca","critical_reviews":0},
+    {"id":"N1","name":"schemas_e_contratos","status":"pronto_para_critica","owner":"contratos","sha":"9d0d272e898aa737a7a36fd8876eb015c06805ca","critical_reviews":0},
+    {"id":"N2","name":"grafo_temporal","status":"bloqueado_por_dependencia","owner":"temporal","critical_reviews":0},
+    {"id":"N3","name":"taxonomia_19_inconsistencias","status":"bloqueado_por_dependencia","owner":"inconsistencias","critical_reviews":0},
+    {"id":"N4","name":"variancia_ritmo_e_5_tiques","status":"bloqueado_por_dependencia","owner":"ritmo","critical_reviews":0},
+    {"id":"N5","name":"contribuicao_delecao_12_classes","status":"bloqueado_por_dependencia","owner":"contribuicao","critical_reviews":0},
+    {"id":"N6","name":"15_operacoes_cirurgicas","status":"bloqueado_por_dependencia","owner":"operacoes","critical_reviews":0},
+    {"id":"N7","name":"pairwise_duas_ordens","status":"bloqueado_por_dependencia","owner":"pairwise","critical_reviews":0},
+    {"id":"N8","name":"persona_cinco_camadas","status":"bloqueado_por_dependencia","owner":"persona","critical_reviews":0},
+    {"id":"N9","name":"mapa_diferenciacao_v1","status":"bloqueado_por_dependencia","owner":"diferenciacao","critical_reviews":0},
+    {"id":"N10","name":"factcheck_externo_10_etapas","status":"bloqueado_por_dependencia","owner":"factcheck","critical_reviews":0},
+    {"id":"N11","name":"pipeline","status":"bloqueado_por_dependencia","owner":"integrador_worker","critical_reviews":0},
+    {"id":"N12","name":"persistencia","status":"bloqueado_por_dependencia","owner":"persistencia","critical_reviews":0},
+    {"id":"N13","name":"ui","status":"bloqueado_por_dependencia","owner":"frontend","critical_reviews":0},
+    {"id":"N14","name":"smoothing","status":"bloqueado_por_dependencia","owner":"smoothing","critical_reviews":0},
+    {"id":"N15","name":"supabase","status":"bloqueado_por_dependencia","owner":"banco","critical_reviews":0},
+    {"id":"N16","name":"ci_git","status":"bloqueado_por_dependencia","owner":"release","critical_reviews":0},
+    {"id":"N17","name":"front_worker","status":"bloqueado_por_dependencia","owner":"operador","critical_reviews":0},
+    {"id":"N18","name":"smoke","status":"bloqueado_por_dependencia","owner":"operador_smoke","critical_reviews":0}
+  ],
+  "rounds": [
+    {
+      "node": "N0",
+      "round": 1,
+      "builder": "supervisor-readonly",
+      "critic": null,
+      "sha": "9d0d272e898aa737a7a36fd8876eb015c06805ca",
+      "bar": "aguardando_2_criticas_independentes",
+      "commands": [
+        "git status --short --branch",
+        "git rev-parse HEAD master origin/master",
+        "git ls-tree -r --name-only origin/master",
+        "git show origin/master:package.json",
+        "rg -n exports/imports/seams nos arquivos V2 do baseline"
+      ],
+      "tests": [],
+      "score": null,
+      "blockers": [],
+      "gap": "duas criticas independentes ainda nao executadas",
+      "verdict": null,
+      "justification": "baseline e seams documentados; supervisor nao pode emitir o proprio veredito",
+      "evidence": [
+        "HEAD=master=origin/master=9d0d272e898aa737a7a36fd8876eb015c06805ca",
+        "worktree inicialmente sem entradas em git status --short",
+        "package.json: test=vitest run; build=tsc -b && vite build; prontidao=worker/scripts/prontidao.ts"
+      ],
+      "timestamp": "2026-08-11T00:00:00-03:00"
+    },
+    {
+      "node": "N1",
+      "round": 1,
+      "builder": "supervisor-contract-draft",
+      "critic": null,
+      "sha": "9d0d272e898aa737a7a36fd8876eb015c06805ca",
+      "bar": "aguardando_2_criticas_independentes",
+      "commands": [
+        "git show origin/master:worker/src/v2/tipos.ts",
+        "git show origin/master:worker/src/v2/pipeline.ts",
+        "git show origin/master:worker/src/v2/persistencia.ts",
+        "git show origin/master:supabase/engine_v2.sql",
+        "git show origin/master:supabase/engine_v2_historico.sql"
+      ],
+      "tests": [
+        "propostos: parser rejeita schema/ID/cardinalidade invalidos",
+        "propostos: hash e proveniencia obrigatorios",
+        "propostos: contradicao blocker exige 2 evidencias",
+        "propostos: pairwise exige A/B e B/A",
+        "propostos: mutacao inicia como proposta e preserva rollback",
+        "propostos: modelo e skill entram por dependencia"
+      ],
+      "score": null,
+      "blockers": [],
+      "gap": "implementacao e duas criticas independentes ainda nao executadas",
+      "verdict": null,
+      "justification": "contratos documentais aditivos prontos para builders; nenhuma autoaprovacao",
+      "evidence": [
+        "GAUNTLET-GRAFO.md: envelope, schemas, invariantes e ownership",
+        "baseline possui ledger de runs/reviews, estado canonico, pipeline unico e historico append-only"
+      ],
+      "timestamp": "2026-08-11T00:00:00-03:00"
+    }
+  ]
+}
