@@ -1,0 +1,18 @@
+{
+  "schema": "atelier-migrations/v1",
+  "migrations": [
+    { "id": "0001-schema", "file": "schema.sql" },
+    { "id": "0002-policies", "file": "policies.sql" },
+    { "id": "0003-storage", "file": "storage.sql" },
+    { "id": "0004-production", "file": "producao.sql" },
+    { "id": "0005-authors", "file": "authors.sql" },
+    { "id": "0006-social-posts", "file": "social_posts.sql" },
+    { "id": "0007-reliability", "file": "reliability.sql" },
+    { "id": "0008-engine-v2", "file": "engine_v2.sql" },
+    { "id": "0009-engine-v2-authorizations", "file": "engine_v2_autorizacoes.sql" },
+    { "id": "0010-engine-v2-flow", "file": "engine_v2_fluxo.sql" },
+    { "id": "0011-engine-v2-history", "file": "engine_v2_historico.sql" },
+    { "id": "0012-engine-v2-literary-increments", "file": "engine_v2_incrementos_literarios.sql" }
+  ]
+}
+

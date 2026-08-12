@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:migrations": "node tools/test-migrations.mjs",
     "prontidao": "cd worker && npx tsx scripts/prontidao.ts"
   },
   "dependencies": {
