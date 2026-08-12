@@ -43,8 +43,9 @@ create table if not exists public.engine_temporal_facts (
   evidence jsonb not null,
   confidence numeric(4,3) not null check (confidence between 0 and 1),
   origin jsonb not null,
-  supersedes_id uuid references public.engine_temporal_facts(id) on delete set null,
-  contradicts_ids uuid[] not null default '{}',
+  -- IDs logicos do grafo (estaveis entre disco e banco), nao PKs da linha.
+  supersedes_id text,
+  contradicts_ids text[] not null default '{}',
   source_hash text not null,
   invalidated_at timestamptz,
   created_at timestamptz not null default now()
