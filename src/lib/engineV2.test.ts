@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 // (ausentes nos testes). Mock inerte: aqui só interessa a função pura tabelaAusente.
 vi.mock("./supabase", () => ({ supabase: {} }));
 
-import { avaliacaoMetaComprovada, tabelaAusente } from "./engineV2";
+import { aprovarArtefatoLiterarioV2, avaliacaoMetaComprovada, tabelaAusente } from "./engineV2";
 
 describe("tabelaAusente", () => {
   it("retorna false para null (sem erro)", () => {
@@ -49,5 +49,19 @@ describe("avaliacaoMetaComprovada", () => {
   it("não promove avaliações antigas sem piso registrado", () => {
     expect(avaliacaoMetaComprovada({ ...base, nota: 9.5 })).toBe(false);
     expect(avaliacaoMetaComprovada(undefined)).toBe(false);
+  });
+});
+
+describe("aprovarArtefatoLiterarioV2", () => {
+  it("recusa tipos sem fluxo de aprovação antes de qualquer mutação", async () => {
+    await expect(aprovarArtefatoLiterarioV2("p1", {
+      id: "a1", artifact_kind: "pairwise", content_hash: "h1", status: "pending_approval",
+    })).rejects.toThrow(/não oferece aprovação autoral/i);
+  });
+
+  it("recusa decisão repetida ou terminal", async () => {
+    await expect(aprovarArtefatoLiterarioV2("p1", {
+      id: "a1", artifact_kind: "persona_persistente", content_hash: "h1", status: "approved",
+    })).rejects.toThrow(/rascunho ou aguardando aprovação/i);
   });
 });

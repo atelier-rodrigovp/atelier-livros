@@ -6,13 +6,21 @@ import { toast } from "sonner";
 import { AlertTriangle, History, Loader2, RotateCw, ShieldCheck } from "lucide-react";
 import {
   avaliacaoMetaComprovada,
+  aprovarArtefatoLiterarioV2,
   lerEstadoV2,
+  listarArtefatosLiterariosV2,
+  listarFatosTemporaisV2,
+  listarInconsistenciasV2,
   listarReviewsV2,
   listarRunsV2,
   type EstadoCanonicoV2,
+  type ArtefatoLiterarioV2,
+  type FatoTemporalV2,
+  type InconsistenciaV2,
   type ReviewV2,
   type RunV2,
 } from "@/lib/engineV2";
+import { IncrementosLiterarios } from "@/components/IncrementosLiterarios";
 import { PainelEditorial } from "@/components/PainelEditorial";
 import type { EstadoV2Painel } from "@/lib/painelEditorial";
 import { cn } from "@/lib/utils";
@@ -332,6 +340,12 @@ export function EngineV2Panel({ projectId }: { projectId: string }) {
   const [estado, setEstado] = useState<EstadoCanonicoV2 | null>(null);
   const [runs, setRuns] = useState<RunV2[]>([]);
   const [reviews, setReviews] = useState<ReviewV2[]>([]);
+  const [artefatos, setArtefatos] = useState<ArtefatoLiterarioV2[]>([]);
+  const [fatos, setFatos] = useState<FatoTemporalV2[]>([]);
+  const [inconsistencias, setInconsistencias] = useState<InconsistenciaV2[]>([]);
+  const [incrementosCarregando, setIncrementosCarregando] = useState(true);
+  const [incrementosMigracaoPendente, setIncrementosMigracaoPendente] = useState(false);
+  const [incrementosErro, setIncrementosErro] = useState<string | null>(null);
   const [capSel, setCapSel] = useState<number | "livro" | null>(null);
 
   const carregar = useCallback(async () => {
@@ -357,6 +371,41 @@ export function EngineV2Panel({ projectId }: { projectId: string }) {
     }
   }, [projectId]);
 
+  const carregarIncrementos = useCallback(async () => {
+    setIncrementosCarregando(true);
+    try {
+      const [a, f, i] = await Promise.all([
+        listarArtefatosLiterariosV2(projectId),
+        listarFatosTemporaisV2(projectId),
+        listarInconsistenciasV2(projectId),
+      ]);
+      if (a.migracaoPendente || f.migracaoPendente || i.migracaoPendente) {
+        setIncrementosMigracaoPendente(true);
+      } else {
+        setIncrementosMigracaoPendente(false);
+        setArtefatos(a.dados);
+        setFatos(f.dados);
+        setInconsistencias(i.dados);
+      }
+      setIncrementosErro(null);
+    } catch (err) {
+      setIncrementosErro((err as Error).message);
+    } finally {
+      setIncrementosCarregando(false);
+    }
+  }, [projectId]);
+
+  const aprovarArtefato = useCallback(async (artefato: ArtefatoLiterarioV2) => {
+    try {
+      await aprovarArtefatoLiterarioV2(projectId, artefato);
+      toast.success("Versão aprovada com vínculo ao hash exibido.");
+      await carregarIncrementos();
+    } catch (err) {
+      const mensagem = (err as Error).message;
+      toast.error(mensagem);
+    }
+  }, [carregarIncrementos, projectId]);
+
   useEffect(() => {
     carregar();
     const timer = setInterval(carregar, 20_000);
@@ -373,6 +422,17 @@ export function EngineV2Panel({ projectId }: { projectId: string }) {
       supabase.removeChannel(canal);
     };
   }, [carregar, projectId]);
+
+  useEffect(() => {
+    carregarIncrementos();
+    const canal = supabase
+      .channel(`engine-v2-literary-${projectId}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "engine_literary_artifacts", filter: `project_id=eq.${projectId}` }, carregarIncrementos)
+      .on("postgres_changes", { event: "*", schema: "public", table: "engine_temporal_facts", filter: `project_id=eq.${projectId}` }, carregarIncrementos)
+      .on("postgres_changes", { event: "*", schema: "public", table: "engine_inconsistencies", filter: `project_id=eq.${projectId}` }, carregarIncrementos)
+      .subscribe();
+    return () => { supabase.removeChannel(canal); };
+  }, [carregarIncrementos, projectId]);
 
   if (carregando) {
     return (
@@ -644,6 +704,17 @@ export function EngineV2Panel({ projectId }: { projectId: string }) {
       </Card>
 
       <DirecaoAutorCard projectId={projectId} />
+
+      <IncrementosLiterarios
+        artefatos={artefatos}
+        fatos={fatos}
+        inconsistencias={inconsistencias}
+        carregando={incrementosCarregando}
+        migracaoPendente={incrementosMigracaoPendente}
+        erro={incrementosErro}
+        onTentarNovamente={carregarIncrementos}
+        onAprovar={aprovarArtefato}
+      />
 
       {!!doc.reversoes_meta?.length && (
         <Card className="border-emerald-600/30">

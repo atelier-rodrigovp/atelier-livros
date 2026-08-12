@@ -118,6 +118,66 @@ export interface ReviewV2 {
   };
 }
 
+export interface ArtefatoLiterarioV2 {
+  id: string;
+  project_id: string | null;
+  artifact_schema: string;
+  artifact_kind: string;
+  scope_type: "author" | "pseudonym" | "series" | "project" | "scene";
+  scope_id: string;
+  version: number;
+  status: "draft" | "pending_approval" | "approved" | "rejected" | "superseded" | "opted_out";
+  content: Record<string, unknown>;
+  provenance: unknown;
+  approved_at?: string | null;
+  valid_from: string;
+  valid_until?: string | null;
+  content_hash: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FatoTemporalV2 {
+  id: string;
+  project_id: string;
+  entity_key: string;
+  attribute: string;
+  value: unknown;
+  valid_from_chapter: number;
+  valid_until_chapter?: number | null;
+  initial_event?: string | null;
+  final_event?: string | null;
+  evidence: unknown;
+  confidence: number;
+  origin: unknown;
+  supersedes_id?: string | null;
+  contradicts_ids: string[];
+  source_hash: string;
+  invalidated_at?: string | null;
+  created_at: string;
+}
+
+export interface InconsistenciaV2 {
+  id: string;
+  project_id: string;
+  family: string;
+  subtype: string;
+  severity: "sinal" | "menor" | "maior" | "blocker";
+  prior_fact: unknown;
+  prior_evidence: unknown;
+  contradiction: unknown;
+  later_evidence: unknown;
+  chapters: number[];
+  offsets: unknown;
+  explanation: string;
+  confidence: number;
+  detector: string;
+  detector_version: string;
+  disposition: string;
+  source_hashes: string[];
+  created_at: string;
+}
+
 export type ConsultaV2<T> =
   | { migracaoPendente: false; dados: T }
   | { migracaoPendente: true; dados: null };
@@ -199,4 +259,86 @@ export async function listarSpecsV2(projectId: string): Promise<ConsultaV2<{ id:
     throw error;
   }
   return { migracaoPendente: false, dados: (data ?? []) as never };
+}
+
+export async function listarArtefatosLiterariosV2(
+  projectId: string
+): Promise<ConsultaV2<ArtefatoLiterarioV2[]>> {
+  const { data, error } = await supabase
+    .from("engine_literary_artifacts")
+    .select("id,project_id,artifact_schema,artifact_kind,scope_type,scope_id,version,status,content,provenance,approved_at,valid_from,valid_until,content_hash,created_at,updated_at")
+    .eq("project_id", projectId)
+    .order("created_at", { ascending: false })
+    .limit(250);
+  if (error) {
+    if (tabelaAusente(error)) return { migracaoPendente: true, dados: null };
+    throw error;
+  }
+  return { migracaoPendente: false, dados: (data as ArtefatoLiterarioV2[]) ?? [] };
+}
+
+export async function listarFatosTemporaisV2(projectId: string): Promise<ConsultaV2<FatoTemporalV2[]>> {
+  const { data, error } = await supabase
+    .from("engine_temporal_facts")
+    .select("id,project_id,entity_key,attribute,value,valid_from_chapter,valid_until_chapter,initial_event,final_event,evidence,confidence,origin,supersedes_id,contradicts_ids,source_hash,invalidated_at,created_at")
+    .eq("project_id", projectId)
+    .order("valid_from_chapter", { ascending: true })
+    .limit(500);
+  if (error) {
+    if (tabelaAusente(error)) return { migracaoPendente: true, dados: null };
+    throw error;
+  }
+  return { migracaoPendente: false, dados: (data as FatoTemporalV2[]) ?? [] };
+}
+
+export async function listarInconsistenciasV2(
+  projectId: string
+): Promise<ConsultaV2<InconsistenciaV2[]>> {
+  const { data, error } = await supabase
+    .from("engine_inconsistencies")
+    .select("id,project_id,family,subtype,severity,prior_fact,prior_evidence,contradiction,later_evidence,chapters,offsets,explanation,confidence,detector,detector_version,disposition,source_hashes,created_at")
+    .eq("project_id", projectId)
+    .order("created_at", { ascending: false })
+    .limit(250);
+  if (error) {
+    if (tabelaAusente(error)) return { migracaoPendente: true, dados: null };
+    throw error;
+  }
+  return { migracaoPendente: false, dados: (data as InconsistenciaV2[]) ?? [] };
+}
+
+/**
+ * Aprovação autoral explícita. RLS limita a mutação ao owner autenticado e os
+ * filtros de status + hash impedem aprovar uma versão alterada ou concorrente.
+ */
+export async function aprovarArtefatoLiterarioV2(
+  projectId: string,
+  artefato: Pick<ArtefatoLiterarioV2, "id" | "artifact_kind" | "content_hash" | "status">
+): Promise<ArtefatoLiterarioV2> {
+  if (!/persona|diferencia(?:cao|ção)/i.test(artefato.artifact_kind)) {
+    throw new Error("Este tipo de artefato não oferece aprovação autoral neste painel.");
+  }
+  if (artefato.status !== "draft" && artefato.status !== "pending_approval") {
+    throw new Error("Somente versões em rascunho ou aguardando aprovação podem ser aprovadas.");
+  }
+  const { data: authData, error: authError } = await supabase.auth.getUser();
+  if (authError) throw authError;
+  if (!authData.user) throw new Error("Sessão expirada. Entre novamente antes de aprovar.");
+
+  const aprovadoEm = new Date().toISOString();
+  const { data, error } = await supabase
+    .from("engine_literary_artifacts")
+    .update({ status: "approved", approved_by: authData.user.id, approved_at: aprovadoEm, updated_at: aprovadoEm })
+    .eq("project_id", projectId)
+    .eq("id", artefato.id)
+    .eq("artifact_kind", artefato.artifact_kind)
+    .eq("content_hash", artefato.content_hash)
+    .eq("status", artefato.status)
+    .select("id,project_id,artifact_schema,artifact_kind,scope_type,scope_id,version,status,content,provenance,approved_at,valid_from,valid_until,content_hash,created_at,updated_at")
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) {
+    throw new Error("A versão mudou ou já foi decidida. Atualize o painel antes de tentar novamente.");
+  }
+  return data as ArtefatoLiterarioV2;
 }
