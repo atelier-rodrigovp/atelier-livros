@@ -129,6 +129,7 @@ export interface ArtefatoLiterarioV2 {
   status: "draft" | "pending_approval" | "approved" | "rejected" | "superseded" | "opted_out";
   content: Record<string, unknown>;
   provenance: unknown;
+  approved_by?: string | null;
   approved_at?: string | null;
   valid_from: string;
   valid_until?: string | null;
@@ -267,7 +268,7 @@ export async function listarArtefatosLiterariosV2(
 ): Promise<ConsultaV2<ArtefatoLiterarioV2[]>> {
   const { data, error } = await supabase
     .from("engine_literary_artifacts")
-    .select("id,project_id,artifact_schema,artifact_kind,scope_type,scope_id,version,status,content,provenance,approved_at,valid_from,valid_until,content_hash,created_at,updated_at")
+    .select("id,project_id,artifact_schema,artifact_kind,scope_type,scope_id,version,status,content,provenance,approved_by,approved_at,valid_from,valid_until,content_hash,created_at,updated_at")
     .eq("project_id", projectId)
     .order("created_at", { ascending: false })
     .limit(250);
@@ -316,7 +317,7 @@ export async function aprovarArtefatoLiterarioV2(
   projectId: string,
   artefato: Pick<ArtefatoLiterarioV2, "id" | "artifact_kind" | "content_hash" | "status">
 ): Promise<ArtefatoLiterarioV2> {
-  if (!/persona|diferencia(?:cao|ção)/i.test(artefato.artifact_kind)) {
+  if (!/persona|diferencia(?:cao|ção)|operacao|cirurg/i.test(artefato.artifact_kind)) {
     throw new Error("Este tipo de artefato não oferece aprovação autoral neste painel.");
   }
   if (artefato.status !== "draft" && artefato.status !== "pending_approval") {
@@ -335,11 +336,73 @@ export async function aprovarArtefatoLiterarioV2(
     .eq("artifact_kind", artefato.artifact_kind)
     .eq("content_hash", artefato.content_hash)
     .eq("status", artefato.status)
-    .select("id,project_id,artifact_schema,artifact_kind,scope_type,scope_id,version,status,content,provenance,approved_at,valid_from,valid_until,content_hash,created_at,updated_at")
+    .select("id,project_id,artifact_schema,artifact_kind,scope_type,scope_id,version,status,content,provenance,approved_by,approved_at,valid_from,valid_until,content_hash,created_at,updated_at")
     .maybeSingle();
   if (error) throw error;
   if (!data) {
     throw new Error("A versão mudou ou já foi decidida. Atualize o painel antes de tentar novamente.");
   }
+  return data as ArtefatoLiterarioV2;
+}
+
+export async function decidirArtefatoLiterarioV2(
+  projectId: string,
+  artefato: Pick<ArtefatoLiterarioV2, "id" | "artifact_kind" | "content_hash" | "status" | "provenance">,
+  decisao: "rejeitar" | "opt_out",
+  justificativa: string
+): Promise<ArtefatoLiterarioV2> {
+  if (!['draft', 'pending_approval'].includes(artefato.status)) throw new Error("Somente uma versao ainda nao decidida pode receber esta decisao.");
+  const motivo = justificativa.trim();
+  if (motivo.length < 20) throw new Error("A decisao exige justificativa com ao menos 20 caracteres.");
+  if (decisao === "opt_out" && !/persona|diferencia(?:cao|ção)/i.test(artefato.artifact_kind)) {
+    throw new Error("Opt-out existe somente para persona e mapa de diferenciacao.");
+  }
+  const { data: authData, error: authError } = await supabase.auth.getUser();
+  if (authError) throw authError;
+  if (!authData.user) throw new Error("Sessao expirada. Entre novamente antes de decidir.");
+  const em = new Date().toISOString();
+  const { data, error } = await supabase.from("engine_literary_artifacts").update({
+    status: decisao === "opt_out" ? "opted_out" : "rejected", updated_at: em,
+    provenance: { anterior: artefato.provenance, decisao: { tipo: decisao, por: authData.user.id, em, justificativa: motivo } },
+  }).eq("project_id", projectId).eq("id", artefato.id).eq("artifact_kind", artefato.artifact_kind)
+    .eq("content_hash", artefato.content_hash).eq("status", artefato.status)
+    .select("id,project_id,artifact_schema,artifact_kind,scope_type,scope_id,version,status,content,provenance,approved_by,approved_at,valid_from,valid_until,content_hash,created_at,updated_at").maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("A versao mudou ou ja foi decidida. Atualize o painel antes de tentar novamente.");
+  return data as ArtefatoLiterarioV2;
+}
+
+function canonicalizarJson(valor: unknown): unknown {
+  if (Array.isArray(valor)) return valor.map(canonicalizarJson);
+  if (valor && typeof valor === "object") return Object.fromEntries(Object.entries(valor as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, canonicalizarJson(v)]));
+  return valor;
+}
+
+async function hashConteudo(valor: unknown): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(canonicalizarJson(valor))));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function criarArtefatoLiterarioV2(opts: {
+  projectId: string;
+  artifactKind: "mapa-diferenciacao" | "persona-resolvida";
+  artifactSchema: string;
+  content: Record<string, unknown>;
+}): Promise<ArtefatoLiterarioV2> {
+  const { data: authData, error: authError } = await supabase.auth.getUser();
+  if (authError) throw authError;
+  if (!authData.user) throw new Error("Sessao expirada. Entre novamente antes de criar a proposta.");
+  const { data: anterior, error: versionError } = await supabase.from("engine_literary_artifacts").select("version")
+    .eq("project_id", opts.projectId).eq("artifact_kind", opts.artifactKind).eq("scope_type", "project")
+    .eq("scope_id", opts.projectId).order("version", { ascending: false }).limit(1).maybeSingle();
+  if (versionError) throw versionError;
+  const { data, error } = await supabase.from("engine_literary_artifacts").insert({
+    project_id: opts.projectId, artifact_schema: opts.artifactSchema, artifact_kind: opts.artifactKind,
+    scope_type: "project", scope_id: opts.projectId, version: ((anterior as { version?: number } | null)?.version ?? 0) + 1,
+    status: "pending_approval", content: opts.content, provenance: [{ tipo: "autoria_ui", por: authData.user.id }],
+    content_hash: await hashConteudo(opts.content),
+  }).select("id,project_id,artifact_schema,artifact_kind,scope_type,scope_id,version,status,content,provenance,approved_by,approved_at,valid_from,valid_until,content_hash,created_at,updated_at").single();
+  if (error) throw error;
   return data as ArtefatoLiterarioV2;
 }

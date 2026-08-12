@@ -75,9 +75,11 @@ describe("fact-check externo", () => {
     const relatorio = await executarFactCheckExterno(texto, { provedor, limite_fontes: 2 });
 
     expect(relatorio.etapas).toEqual([
-      "extrair_alegacoes", "classificar", "priorizar", "pesquisar", "registrar_fontes",
-      "comparar_claim_evidencia", "emitir_relatorio", "solicitar_decisao",
+      "FC-01_extrair_alegacoes", "FC-02_classificar", "FC-03_priorizar", "FC-04_pesquisar",
+      "FC-05_registrar_fontes", "FC-06_validar_fontes", "FC-07_comparar_claim_evidencia",
+      "FC-08_preservar_original", "FC-09_emitir_relatorio", "FC-10_solicitar_decisao",
     ]);
+    expect(relatorio.etapas).toHaveLength(10);
     expect(relatorio.itens.map((item) => item.alegacao.texto)).toEqual([temporal, estavel]);
     expect(relatorio.itens.map((item) => item.prioridade)).toEqual(["critica", "media"]);
     expect(provedor.pesquisas.every((p) => p.preferir && p.limite === 2)).toBe(true);

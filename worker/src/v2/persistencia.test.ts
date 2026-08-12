@@ -123,4 +123,16 @@ describe("DiscoPersistencia", () => {
     expect(await p.maiorVersaoSpec("proj-1", 2)).toBe(9);
     expect(await p.maiorVersaoSpec("outro-projeto", 1)).toBe(0);
   });
+
+  it("artefato literario e idempotente por versao e recusa concorrencia com outro hash", async () => {
+    const p = new DiscoPersistencia(dir);
+    const base = {
+      project_id: "proj-1", artifact_schema: "teste/v1", artifact_kind: "persona-resolvida",
+      scope_type: "project" as const, scope_id: "proj-1", version: 1, status: "draft" as const,
+      content: { voz: "seca" }, provenance: [], content_hash: "a".repeat(64),
+    };
+    const id = await p.inserirArtefatoLiterario(base);
+    await expect(p.inserirArtefatoLiterario({ ...base })).resolves.toBe(id);
+    await expect(p.inserirArtefatoLiterario({ ...base, content_hash: "b".repeat(64) })).rejects.toBeInstanceOf(ErroConcorrencia);
+  });
 });

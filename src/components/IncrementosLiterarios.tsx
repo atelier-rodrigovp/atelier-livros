@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, Check, GitBranch, Loader2 } from "lucide-react";
+import { AlertTriangle, Check, GitBranch, Loader2, X } from "lucide-react";
 import type { ArtefatoLiterarioV2, FatoTemporalV2, InconsistenciaV2 } from "@/lib/engineV2";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -79,20 +79,32 @@ function Proveniencia({ valor }: { valor: unknown }) {
 function ArtefatoItem({
   artefato,
   onAprovar,
+  onDecidir,
 }: {
   artefato: ArtefatoLiterarioV2;
   onAprovar?: (artefato: ArtefatoLiterarioV2) => Promise<void>;
+  onDecidir?: (artefato: ArtefatoLiterarioV2, decisao: "rejeitar" | "opt_out", justificativa: string) => Promise<void>;
 }) {
   const [salvando, setSalvando] = useState(false);
-  const aprovavel = /persona|diferenc/i.test(normalizar(artefato.artifact_kind))
+  const [justificativa, setJustificativa] = useState("");
+  const decisivel = ["draft", "pending_approval"].includes(artefato.status);
+  const aprovavel = /persona|diferenc|operacao|cirurg/i.test(normalizar(artefato.artifact_kind))
     && ["draft", "pending_approval"].includes(artefato.status)
     && !!onAprovar;
   const status = STATUS[artefato.status] ?? { label: artefato.status, variant: "outline" as const };
 
   async function aprovar() {
     if (!onAprovar) return;
+    if (!window.confirm(`Aprovar exatamente o hash ${artefato.content_hash.slice(0, 12)} da versao ${artefato.version}?`)) return;
     setSalvando(true);
     try { await onAprovar(artefato); } finally { setSalvando(false); }
+  }
+
+  async function decidir(decisao: "rejeitar" | "opt_out") {
+    if (!onDecidir || justificativa.trim().length < 20) return;
+    if (!window.confirm(`${decisao === "opt_out" ? "Registrar opt-out" : "Rejeitar"} esta versao?`)) return;
+    setSalvando(true);
+    try { await onDecidir(artefato, decisao, justificativa); } finally { setSalvando(false); }
   }
 
   return (
@@ -114,6 +126,17 @@ function ArtefatoItem({
           </Button>
         )}
       </div>
+      {decisivel && onDecidir && (
+        <div className="mt-3 space-y-2 rounded-md border p-3">
+          <label className="block text-xs font-medium" htmlFor={`justificativa-${artefato.id}`}>Justificativa para rejeicao ou opt-out</label>
+          <textarea id={`justificativa-${artefato.id}`} className="min-h-16 w-full rounded-md border bg-background p-2 text-sm"
+            value={justificativa} onChange={(e) => setJustificativa(e.target.value)} minLength={20} />
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="destructive" disabled={salvando || justificativa.trim().length < 20} onClick={() => decidir("rejeitar")}><X className="h-3.5 w-3.5" /> Rejeitar</Button>
+            {/persona|diferenc/i.test(normalizar(artefato.artifact_kind)) && <Button size="sm" variant="outline" disabled={salvando || justificativa.trim().length < 20} onClick={() => decidir("opt_out")}>Registrar opt-out</Button>}
+          </div>
+        </div>
+      )}
       <div className="mt-3"><ResumoObjeto valor={artefato.content} /></div>
       <Proveniencia valor={artefato.provenance} />
     </article>
@@ -129,6 +152,8 @@ export interface IncrementosLiterariosProps {
   erro?: string | null;
   onTentarNovamente?: () => void;
   onAprovar?: (artefato: ArtefatoLiterarioV2) => Promise<void>;
+  onDecidir?: (artefato: ArtefatoLiterarioV2, decisao: "rejeitar" | "opt_out", justificativa: string) => Promise<void>;
+  onCriar?: (tipo: "mapa-diferenciacao" | "persona-resolvida", conteudo: Record<string, unknown>) => Promise<void>;
 }
 
 export function IncrementosLiterarios({
@@ -140,8 +165,26 @@ export function IncrementosLiterarios({
   erro,
   onTentarNovamente,
   onAprovar,
+  onDecidir,
+  onCriar,
 }: IncrementosLiterariosProps) {
   const outros = artefatos.filter((a) => grupoArtefatoLiterario(a.artifact_kind) === "outros");
+  const [tipoNovo, setTipoNovo] = useState<"mapa-diferenciacao" | "persona-resolvida">("mapa-diferenciacao");
+  const [jsonNovo, setJsonNovo] = useState("{}");
+  const [criando, setCriando] = useState(false);
+  const [erroNovo, setErroNovo] = useState<string | null>(null);
+
+  async function criarProposta() {
+    if (!onCriar) return;
+    setCriando(true);
+    setErroNovo(null);
+    try {
+      const conteudo = JSON.parse(jsonNovo) as unknown;
+      if (!conteudo || typeof conteudo !== "object" || Array.isArray(conteudo)) throw new Error("Conteudo precisa ser um objeto JSON.");
+      await onCriar(tipoNovo, conteudo as Record<string, unknown>);
+      setJsonNovo("{}");
+    } catch (erro) { setErroNovo((erro as Error).message); } finally { setCriando(false); }
+  }
 
   return (
     <Card>
@@ -152,6 +195,20 @@ export function IncrementosLiterarios({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
+        {onCriar && (
+          <details className="rounded-md border p-3">
+            <summary className="cursor-pointer text-sm font-medium">Criar proposta de mapa ou persona</summary>
+            <div className="mt-3 space-y-2">
+              <select className="rounded-md border bg-background p-2 text-sm" value={tipoNovo} onChange={(e) => setTipoNovo(e.target.value as typeof tipoNovo)}>
+                <option value="mapa-diferenciacao">Mapa de diferenciacao</option>
+                <option value="persona-resolvida">Persona resolvida</option>
+              </select>
+              <textarea aria-label="Conteudo JSON da nova proposta" className="min-h-32 w-full rounded-md border bg-background p-2 font-mono text-xs" value={jsonNovo} onChange={(e) => setJsonNovo(e.target.value)} />
+              {erroNovo && <p className="text-xs text-destructive" role="alert">{erroNovo}</p>}
+              <Button size="sm" disabled={criando} onClick={() => void criarProposta()}>{criando && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Criar proposta</Button>
+            </div>
+          </details>
+        )}
         {carregando && (
           <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground" role="status" aria-live="polite">
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Carregando evidências literárias…
@@ -179,7 +236,7 @@ export function IncrementosLiterarios({
                   <section key={grupo.id} aria-labelledby={`incremento-${grupo.id}`} className="min-w-0">
                     <h3 id={`incremento-${grupo.id}`} className="mb-3 text-base font-semibold">{grupo.titulo}</h3>
                     {itens.length ? (
-                      <div>{itens.map((a) => <ArtefatoItem key={a.id} artefato={a} onAprovar={onAprovar} />)}</div>
+                      <div>{itens.map((a) => <ArtefatoItem key={a.id} artefato={a} onAprovar={onAprovar} onDecidir={onDecidir} />)}</div>
                     ) : <p className="text-sm text-muted-foreground">{grupo.vazio}</p>}
                   </section>
                 );

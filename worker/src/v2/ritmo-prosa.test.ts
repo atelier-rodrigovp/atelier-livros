@@ -12,6 +12,11 @@ describe("variância de ritmo — sinal consultivo", () => {
     expect(fs.map((f) => f.dialogo)).toEqual([false, false, true, true]);
   });
 
+  it("não classifica narração posterior ao inciso de fala como diálogo", () => {
+    const fs = extrairFrasesRitmo("— Vá agora — disse Lia. A porta fechou atrás dela.");
+    expect(fs.map((f) => f.dialogo)).toEqual([true, false]);
+  });
+
   it("localiza sequência uniforme sem transformar minimalismo ou diálogo em gate", () => {
     const d = diagnosticarVarianciaRitmo("Ela veio. Ele saiu. A luz caiu. O sino tocou.\n\n— Vai?\n\n— Vou.");
     expect(d.sequenciasUniformes[0]).toMatchObject({ inicio: 1, extensao: 4, comprimentos: [2, 2, 3, 3] });

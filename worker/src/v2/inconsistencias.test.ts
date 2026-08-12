@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  ID_POR_SUBTIPO_INCONSISTENCIA,
+  SUBTIPO_POR_ID_INCONSISTENCIA,
   TAXONOMIA_INCONSISTENCIAS,
   blockerComprovado,
   familiaDoSubtipo,
@@ -43,12 +45,16 @@ describe("taxonomia fechada de inconsistências", () => {
     expect(familiaDoSubtipo("tempo_absoluto")).toBe("cronologia_causalidade");
     expect(familiaDoSubtipo("habilidade_esquecida")).toBe("memoria_capacidade");
     expect(familiaDoSubtipo("mudanca_de_estilo")).toBe("narrativa_estilo");
+    expect(Object.keys(SUBTIPO_POR_ID_INCONSISTENCIA)).toEqual(Array.from({ length: 19 }, (_, i) => `INC-${String(i + 1).padStart(2, "0")}`));
+    expect(ID_POR_SUBTIPO_INCONSISTENCIA.quantidade).toMatch(/^INC-\d{2}$/);
   });
 
   it("blocker requer duas evidências localizáveis", () => {
     expect(blockerComprovado(ocorrencia())).toBe(true);
     expect(blockerComprovado(ocorrencia({ evidenciaAnterior: null }))).toBe(false);
     expect(blockerComprovado(ocorrencia({ evidenciaPosterior: { ...evidencia(5, 80), trecho: "curto" } }))).toBe(false);
+    const mesma = evidencia(2, 40);
+    expect(blockerComprovado(ocorrencia({ evidenciaAnterior: mesma, evidenciaPosterior: { ...mesma } }))).toBe(false);
   });
 
   it("severidade blocker sem as duas provas é rebaixada e marcada insuficiente", () => {

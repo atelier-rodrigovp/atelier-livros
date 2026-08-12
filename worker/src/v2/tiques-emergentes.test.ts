@@ -21,8 +21,14 @@ describe("tiques emergentes — candidatos calibráveis", () => {
     const baixo = detectarTiquesEmergentes(texto, { conectivoFormal: 1 }).find((h) => h.tipo === "conectivo_formal")!;
     const alto = detectarTiquesEmergentes(texto, { conectivoFormal: 5 }).find((h) => h.tipo === "conectivo_formal")!;
     expect(baixo).toMatchObject({ n: 3, acima: true });
+    expect(baixo).toMatchObject({ id: "TQ-02", denominador: 3, taxa: 1 });
     expect(alto).toMatchObject({ n: 3, acima: false });
     expect(baixo.ocorrencias).toHaveLength(3);
+  });
+
+  it("não chama duas frases curtas semelhantes de paralelismo emergente", () => {
+    const hits = detectarTiquesEmergentes("Ela foi. João viu.", { paralelismo: 0 });
+    expect(hits.some((h) => h.tipo === "paralelismo")).toBe(false);
   });
 
   it("detecta paralelismo por forma, palavra-etiqueta e concentração por janela", () => {

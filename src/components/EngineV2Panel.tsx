@@ -7,6 +7,8 @@ import { AlertTriangle, History, Loader2, RotateCw, ShieldCheck } from "lucide-r
 import {
   avaliacaoMetaComprovada,
   aprovarArtefatoLiterarioV2,
+  decidirArtefatoLiterarioV2,
+  criarArtefatoLiterarioV2,
   lerEstadoV2,
   listarArtefatosLiterariosV2,
   listarFatosTemporaisV2,
@@ -406,6 +408,26 @@ export function EngineV2Panel({ projectId }: { projectId: string }) {
     }
   }, [carregarIncrementos, projectId]);
 
+  const decidirArtefato = useCallback(async (artefato: ArtefatoLiterarioV2, decisao: "rejeitar" | "opt_out", justificativa: string) => {
+    try {
+      await decidirArtefatoLiterarioV2(projectId, artefato, decisao, justificativa);
+      toast.success(decisao === "opt_out" ? "Opt-out registrado nesta versao." : "Versao rejeitada.");
+      await carregarIncrementos();
+    } catch (err) { toast.error((err as Error).message); }
+  }, [carregarIncrementos, projectId]);
+
+  const criarArtefato = useCallback(async (tipo: "mapa-diferenciacao" | "persona-resolvida", conteudo: Record<string, unknown>) => {
+    try {
+      await criarArtefatoLiterarioV2({
+        projectId, artifactKind: tipo,
+        artifactSchema: tipo === "mapa-diferenciacao" ? "mapa-diferenciacao/v1" : "persona-persistente/v1",
+        content: conteudo,
+      });
+      toast.success("Proposta criada e enviada para aprovacao.");
+      await carregarIncrementos();
+    } catch (err) { toast.error((err as Error).message); }
+  }, [carregarIncrementos, projectId]);
+
   useEffect(() => {
     carregar();
     const timer = setInterval(carregar, 20_000);
@@ -714,6 +736,8 @@ export function EngineV2Panel({ projectId }: { projectId: string }) {
         erro={incrementosErro}
         onTentarNovamente={carregarIncrementos}
         onAprovar={aprovarArtefato}
+        onDecidir={decidirArtefato}
+        onCriar={criarArtefato}
       />
 
       {!!doc.reversoes_meta?.length && (

@@ -40,5 +40,13 @@ if (!/enable row level security/i.test(increment) || !/create policy owner_all/i
 if (!/severity\s*<>\s*'blocker'/i.test(increment) || !/prior_evidence\s*\?\s*'trecho'/i.test(increment) || !/later_evidence\s*\?\s*'trecho'/i.test(increment)) {
   throw new Error("invariante de duas evidências para blocker ausente");
 }
+if (!/prior_evidence\s*<>\s*later_evidence/i.test(increment)) {
+  throw new Error("blocker aceita a mesma evidencia nas duas pontas");
+}
+if (!/create unique index if not exists engine_temporal_facts_logical_uidx/i.test(increment) ||
+    !/create unique index if not exists engine_temporal_facts_current_uidx/i.test(increment) ||
+    !/create unique index if not exists engine_inconsistencies_occurrence_uidx/i.test(increment)) {
+  throw new Error("idempotencia/concurrency forte dos incrementos ausente");
+}
 
 console.log(`manifesto válido: ${manifest.migrations.length} migrações; incremento aditivo, indexado e protegido por RLS`);

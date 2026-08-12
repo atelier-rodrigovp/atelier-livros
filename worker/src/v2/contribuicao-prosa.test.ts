@@ -18,6 +18,8 @@ describe("contribuição/deleção — evidência, não corte", () => {
       "acao", "atmosfera", "caracterizacao", "causalidade", "emocao", "fato", "payoff", "preparacao", "pressao", "ritmo", "transicao", "voz",
     ]);
     expect(d.paragrafos[0].trecho).toContain("14 horas");
+    expect(d.schema).toBe("contribuicao-delecao/v1");
+    expect(new Set(d.paragrafos.flatMap((p) => p.classes.map((c) => c.id))).size).toBe(12);
   });
 
   it("ausência de fato não equivale a vazio; atmosfera legítima não vira candidata", () => {
@@ -34,7 +36,14 @@ describe("contribuição/deleção — evidência, não corte", () => {
     const generico = "A situação apresentava aspectos diversos e elementos variados, todos igualmente presentes naquele contexto amplo e indeterminado.";
     const d = analisarContribuicaoParagrafos([generico, generico, generico, generico].join("\n\n"));
     expect(d.candidatos).toHaveLength(4);
+    expect(d.candidatos[0]).toMatchObject({ efeito_remocao: "baixo_aparente", risco_remocao: "medio", operacao_sugerida: { operacao_id: "OP-06" } });
     expect(resumoContribuicaoParaEditor(d)).toMatch(/inspeção humana; candidato não é autorização de corte/);
+  });
+
+  it("protege prosa concreta sem palavras do dicionário contra falso positivo", () => {
+    const [p] = analisarContribuicaoParagrafos("Lia contou sete azulejos rachados até a plataforma, apertando o bilhete molhado dentro do bolso.").paragrafos;
+    expect(p.candidatoADelecao).toBe(false);
+    expect(p.risco_remocao).toBe("alto");
   });
 
   it("batida breve e diálogo rápido têm contribuição própria", () => {

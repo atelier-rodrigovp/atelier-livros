@@ -20,6 +20,7 @@ import type { SkillContract } from "./tipos.js";
 import { diagnosticarVarianciaRitmo } from "./ritmo-prosa.js";
 import { analisarContribuicaoParagrafos } from "./contribuicao-prosa.js";
 import { detectarTiquesEmergentes } from "./tiques-emergentes.js";
+import { suavizarSinalLiterario, type CalibracaoLiteraria, type ResultadoSmoothingLiterario } from "./smoothing-literario.js";
 
 // Contagem local: lib.ts arrasta supabase/.env; módulos v2 permanecem puros.
 function countWords(texto: string): number {
@@ -36,6 +37,7 @@ export interface SinalMedido {
   sem_excecao?: boolean;
   /** Piso dispensado por isenção do contrato (com a justificativa declarada). */
   isencao_aplicada?: string;
+  calibracao?: ResultadoSmoothingLiterario;
 }
 
 /**
@@ -125,7 +127,7 @@ function isencaoDePiso(contrato: SkillContract, texto: string): string | undefin
 export function medirSinais(
   texto: string,
   contrato: SkillContract,
-  opts?: { compatibilidadeCorpusV1?: boolean }
+  opts?: { compatibilidadeCorpusV1?: boolean; calibracoesLiterarias?: Record<string, CalibracaoLiteraria> }
 ): SinalMedido[] {
   const out: SinalMedido[] = [];
 
@@ -175,16 +177,20 @@ export function medirSinais(
   // sinais consultivos; só uma cota explícita no contrato da skill pode marcá-los fora.
   if (!opts?.compatibilidadeCorpusV1) {
     const ritmo = diagnosticarVarianciaRitmo(texto);
-    out.push(medir("ritmo.variacao_cv", ritmo.geral.coeficienteVariacao, []));
-    out.push(medir("ritmo.uniformidade_sequencias", ritmo.sequenciasUniformes.length, ritmo.sequenciasUniformes.map((x) => x.trecho)));
-    out.push(medir("ritmo.alternancia_artificial", ritmo.alternanciasArtificiais.length, ritmo.alternanciasArtificiais.map((x) => x.trecho)));
+    const sinalCalibrado = (nome: string, valor: number, exemplos: string[]): SinalMedido => {
+      const calibracao = suavizarSinalLiterario(valor, nome, opts?.calibracoesLiterarias?.[nome]);
+      return { sinal: nome, valor, cota: undefined, fora_da_cota: calibracao.acima, exemplos, calibracao };
+    };
+    out.push(sinalCalibrado("ritmo.variacao_cv", ritmo.geral.coeficienteVariacao, []));
+    out.push(sinalCalibrado("ritmo.uniformidade_sequencias", ritmo.sequenciasUniformes.length, ritmo.sequenciasUniformes.map((x) => x.trecho)));
+    out.push(sinalCalibrado("ritmo.alternancia_artificial", ritmo.alternanciasArtificiais.length, ritmo.alternanciasArtificiais.map((x) => x.trecho)));
 
     const contribuicao = analisarContribuicaoParagrafos(texto);
-    out.push(medir("contribuicao.candidatos_delecao", contribuicao.candidatos.length, contribuicao.candidatos.map((x) => `parágrafo ${x.paragrafo}: ${x.trecho}`)));
+    out.push(sinalCalibrado("contribuicao.candidatos_delecao", contribuicao.candidatos.length, contribuicao.candidatos.map((x) => `parágrafo ${x.paragrafo}: ${x.trecho}`)));
 
     for (const t of detectarTiquesEmergentes(texto)) {
-      const cota = cotaDeclarada(contrato, t.tipo.replaceAll("_", "-"));
-      out.push(medir(`tique_emergente.${t.tipo}.${t.chave}`, t.n, t.ocorrencias, cota));
+      const nome = `tique_emergente.${t.id}.${t.tipo}.${t.chave}`;
+      out.push(sinalCalibrado(nome, t.n, t.ocorrencias));
     }
   }
 
@@ -248,6 +254,8 @@ export function resumoSinais(sinais: SinalMedido[]): string {
       ? ` (cota${s.cota.min != null ? ` mín ${s.cota.min}` : ""}${s.cota.max != null ? ` máx ${s.cota.max}` : ""}${s.fora_da_cota ? " — FORA" : ""})`
       : "";
     linhas.push(`- ${s.sinal}: ${s.valor}${cota}`);
+    if (s.calibracao?.estado === "calibrado") linhas.push(`    calibração ${s.calibracao.calibracao_id} · baseline ${s.calibracao.baseline_hash} · valor suavizado ${s.calibracao.valor_suavizado}`);
+    else if (s.calibracao) linhas.push(`    CONSULTIVO SEM GATE: ${s.calibracao.motivo}`);
     if (s.isencao_aplicada) {
       linhas.push(`    ISENÇÃO DO PISO APLICADA pelo contrato: ${s.isencao_aplicada}`);
     }

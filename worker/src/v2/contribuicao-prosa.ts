@@ -5,19 +5,36 @@ export type TipoContribuicao =
   | "fato" | "acao" | "causalidade" | "pressao" | "emocao" | "caracterizacao"
   | "atmosfera" | "ritmo" | "voz" | "preparacao" | "payoff" | "transicao";
 
+export type IdContribuicao = `DEL-${string}`;
+export const CLASSES_CONTRIBUICAO: ReadonlyArray<{ id: IdContribuicao; tipo: TipoContribuicao }> = [
+  "fato", "acao", "causalidade", "pressao", "emocao", "caracterizacao", "atmosfera", "ritmo", "voz", "preparacao", "payoff", "transicao",
+].map((tipo, i) => ({ id: `DEL-${String(i + 1).padStart(2, "0")}`, tipo: tipo as TipoContribuicao }));
+const ID_POR_TIPO = Object.fromEntries(CLASSES_CONTRIBUICAO.map((c) => [c.tipo, c.id])) as Record<TipoContribuicao, IdContribuicao>;
+
 export interface ParagrafoContribuicao {
   paragrafo: number;
   trecho: string;
   palavras: number;
   contribuicoes: TipoContribuicao[];
+  classes: Array<{ id: IdContribuicao; tipo: TipoContribuicao; evidencias: string[] }>;
   evidencias: Partial<Record<TipoContribuicao, string[]>>;
   candidatoADelecao: boolean;
+  efeito_remocao: "indeterminado" | "baixo_aparente";
+  risco_remocao: "alto" | "medio";
+  operacao_sugerida: { operacao_id: "OP-06"; tipo: "comprimir_exposicao" } | null;
 }
 
 export interface DiagnosticoContribuicao {
+  schema: "contribuicao-delecao/v1";
   paragrafos: ParagrafoContribuicao[];
   candidatos: ParagrafoContribuicao[];
   cobertura: Record<TipoContribuicao, number>;
+}
+
+function baixaInformacao(texto: string): boolean {
+  const tokens = (texto.toLocaleLowerCase("pt-BR").match(/[\p{L}\p{N}]+/gu) ?? []);
+  const diversidade = tokens.length ? new Set(tokens).size / tokens.length : 1;
+  return diversidade < 0.58 || /\b(?:aspectos?|elementos?|situa(?:ção|ções)|contexto|diversos?|variados?|indeterminado|de certa forma)\b/iu.test(texto);
 }
 
 const PADROES: Record<Exclude<TipoContribuicao, "ritmo" | "voz">, RegExp> = {
@@ -57,12 +74,18 @@ export function analisarContribuicaoParagrafos(texto: string): DiagnosticoContri
     const contribuicoes = Object.keys(evidencias) as TipoContribuicao[];
     // A ausência de uma classe específica nunca basta. Só texto não breve, sem
     // diálogo e sem qualquer evidência vira candidato para julgamento humano.
-    const candidatoADelecao = n >= 12 && !dialogo && contribuicoes.length === 0;
-    return { paragrafo: i + 1, trecho: p.replace(/\s+/g, " ").slice(0, 280), palavras: n, contribuicoes, evidencias, candidatoADelecao };
+    const candidatoADelecao = n >= 12 && !dialogo && contribuicoes.length === 0 && baixaInformacao(p);
+    const classes = contribuicoes.map((tipo) => ({ id: ID_POR_TIPO[tipo], tipo, evidencias: [...(evidencias[tipo] ?? [])] }));
+    return {
+      paragrafo: i + 1, trecho: p.replace(/\s+/g, " ").slice(0, 280), palavras: n, contribuicoes, classes, evidencias, candidatoADelecao,
+      efeito_remocao: candidatoADelecao ? "baixo_aparente" : "indeterminado",
+      risco_remocao: candidatoADelecao ? "medio" : "alto",
+      operacao_sugerida: candidatoADelecao ? { operacao_id: "OP-06", tipo: "comprimir_exposicao" } : null,
+    };
   });
   const tipos: TipoContribuicao[] = ["fato", "acao", "causalidade", "pressao", "emocao", "caracterizacao", "atmosfera", "ritmo", "voz", "preparacao", "payoff", "transicao"];
   const cobertura = Object.fromEntries(tipos.map((t) => [t, paragrafos.filter((p) => p.contribuicoes.includes(t)).length])) as Record<TipoContribuicao, number>;
-  return { paragrafos, candidatos: paragrafos.filter((p) => p.candidatoADelecao), cobertura };
+  return { schema: "contribuicao-delecao/v1", paragrafos, candidatos: paragrafos.filter((p) => p.candidatoADelecao), cobertura };
 }
 
 export function resumoContribuicaoParaEditor(d: DiagnosticoContribuicao): string {

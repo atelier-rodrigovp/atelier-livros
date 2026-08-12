@@ -4,6 +4,7 @@
  * para o contexto compilado da Engine V2.
  */
 import type { Instrucao, SecaoContexto } from "./compilador.js";
+import { hashText } from "../quality-state.js";
 import { executarFactCheckExterno, type OpcoesFactCheckExterno, type RelatorioFactCheckExterno } from "./factcheck-externo.js";
 import type { EstadoTemporal, GrafoTemporal } from "./grafo-temporal.js";
 import { hashJsonCanonico } from "./hash.js";
@@ -100,6 +101,23 @@ export async function carregarInsumoDiferenciacaoObrigatorio(
   }
   try {
     const conteudo = artefato.content as MapaDiferenciacao;
+    if (artefato.status === "opted_out") {
+      const p = artefato.provenance as { decisao?: { justificativa?: string } } | null;
+      const justificativa = p?.decisao?.justificativa?.trim() ?? conteudo.opt_out?.justificativa?.trim() ?? "";
+      if (justificativa.length < 20) throw new Error("opt-out exige justificativa substantiva");
+      return {
+        schema: "insumo-diferenciacao-fundacao/v1",
+        publico: conteudo.publico ?? "",
+        promessa: conteudo.promessa ?? "",
+        promessa_autoral: conteudo.promessa_autoral ?? "",
+        semelhancas_de_posicionamento: [], diferencas_a_preservar: [],
+        territorio_a_evitar: [...(conteudo.territorio_saturado ?? [])],
+        elementos_proibidos: [...(conteudo.elementos_proibidos ?? [])],
+        politica: "comparaveis_nao_sao_fonte_de_conteudo",
+        opt_out_justificado: justificativa,
+        mapa_hash: artefato.content_hash,
+      };
+    }
     // A UI aprova a versao imutavel na linha para nao alterar o content_hash.
     // O dominio exige a aprovacao junto do mapa; materializamos essa visao
     // somente em memoria, vinculada ao mesmo hash ja conferido acima.
@@ -152,8 +170,10 @@ export async function persistirGrafoTemporal(
   for (const estado of grafo.estados) {
     const origem = { ...estado.origem, logical_id: estado.id, derivado_de: estado.derivadoDe, estado: estado.estado };
     const sourceHash = hashJsonCanonico({ estado, projectId });
+    const stableId = uuidDeterministico(hashJsonCanonico({ projectId, logicalId: estado.id }));
     const registro: FatoTemporalRegistro = {
-      id: uuidDeterministico(sourceHash),
+      id: stableId,
+      logical_id: estado.id,
       project_id: projectId,
       entity_key: estado.entidade,
       attribute: estado.atributo,
@@ -169,6 +189,7 @@ export async function persistirGrafoTemporal(
       contradicts_ids: [...estado.contradiz],
       source_hash: sourceHash,
       invalidated_at: estado.estado === "invalidado" ? new Date().toISOString() : null,
+      state_status: estado.estado,
     };
     ids.push(await inserir(registro));
   }
@@ -206,6 +227,7 @@ export async function persistirInconsistencias(
   for (const o of normalizadas) {
     const registro: InconsistenciaRegistro = {
       project_id: projectId,
+      taxonomy_id: o.taxonomiaId!,
       family: o.familia,
       subtype: o.subtipo,
       severity: o.severidade,
@@ -252,6 +274,99 @@ export async function executarOperacaoPersistivel(opts: { persistencia: Persiste
   return { id, operacao };
 }
 
+export interface MutadorDocumentoOperacao {
+  ler(caminho: string): Promise<string>;
+  gravarAtomico(caminho: string, conteudo: string): Promise<void>;
+}
+
+function exigirOperacaoAprovada(artefato: ArtefatoLiterarioRegistro): OperacaoCirurgica {
+  if (artefato.artifact_kind !== "operacao-cirurgica" || artefato.status !== "approved") {
+    throw new ErroIntegracaoIncrementos("OPERACAO_NAO_APROVADA", "aplicacao exige proposta de operacao aprovada pelo autor");
+  }
+  if (!artefato.approved_by || !artefato.approved_at) {
+    throw new ErroIntegracaoIncrementos("APROVACAO_OPERACAO_INVALIDA", "operacao aprovada exige identidade e data");
+  }
+  if (artefato.content_hash !== hashJsonCanonico(artefato.content)) {
+    throw new ErroIntegracaoIncrementos("HASH_ARTEFATO_DIVERGENTE", "operacao aprovada diverge do hash vinculado");
+  }
+  return artefato.content as OperacaoCirurgica;
+}
+
+/** Aplica somente a proposta aprovada e somente sobre o hash que ela avaliou. */
+export async function aplicarOperacaoAprovada(opts: {
+  persistencia: PersistenciaV2;
+  projectId: string;
+  artefato: ArtefatoLiterarioRegistro;
+  mutador: MutadorDocumentoOperacao;
+}): Promise<string> {
+  const operacao = exigirOperacaoAprovada(opts.artefato);
+  const atual = await opts.mutador.ler(operacao.alvo.caminho);
+  if (hashTextSeguro(atual) !== operacao.hashes.documento_antes) {
+    throw new ErroIntegracaoIncrementos("OPERACAO_CONCORRENTE", "documento mudou depois da proposta; gere uma nova operacao");
+  }
+  if (hashTextSeguro(operacao.resultado) !== operacao.hashes.documento_depois) {
+    throw new ErroIntegracaoIncrementos("RESULTADO_OPERACAO_ADULTERADO", "resultado proposto diverge do hash aprovado");
+  }
+  await opts.mutador.gravarAtomico(operacao.alvo.caminho, operacao.resultado);
+  const auditoria = {
+    schema: "operacao-aplicada/v1",
+    proposta_id: opts.artefato.id,
+    proposta_hash: opts.artefato.content_hash,
+    documento_antes: operacao.hashes.documento_antes,
+    documento_depois: operacao.hashes.documento_depois,
+    caminho: operacao.alvo.caminho,
+    aplicado_em: new Date().toISOString(),
+  };
+  const registro = artefatoDeResultado(opts.projectId, "operacao-aplicada", auditoria.schema, opts.artefato.scope_id, opts.artefato.version, auditoria);
+  registro.status = "draft";
+  try {
+    return await persistirArtefatoLiterario(opts.persistencia, registro);
+  } catch (erro) {
+    await opts.mutador.gravarAtomico(operacao.alvo.caminho, atual);
+    throw erro;
+  }
+}
+
+/** Rollback exige o mesmo after-hash; nunca sobrescreve edicao concorrente. */
+export async function rollbackOperacaoAprovada(opts: {
+  persistencia: PersistenciaV2;
+  projectId: string;
+  artefato: ArtefatoLiterarioRegistro;
+  mutador: MutadorDocumentoOperacao;
+}): Promise<string> {
+  const operacao = exigirOperacaoAprovada(opts.artefato);
+  const atual = await opts.mutador.ler(operacao.alvo.caminho);
+  if (hashTextSeguro(atual) !== operacao.hashes.documento_depois) {
+    throw new ErroIntegracaoIncrementos("ROLLBACK_CONCORRENTE", "rollback recusado porque o documento mudou apos a aplicacao");
+  }
+  const antes = atual.slice(0, operacao.diff.inicio) + operacao.diff.removido + atual.slice(operacao.diff.fim_depois);
+  if (hashTextSeguro(antes) !== operacao.hashes.documento_antes) {
+    throw new ErroIntegracaoIncrementos("ROLLBACK_INVALIDO", "texto restaurado diverge do hash anterior aprovado");
+  }
+  await opts.mutador.gravarAtomico(operacao.alvo.caminho, antes);
+  const auditoria = {
+    schema: "operacao-rollback/v1",
+    proposta_id: opts.artefato.id,
+    proposta_hash: opts.artefato.content_hash,
+    documento_restaurado: operacao.hashes.documento_antes,
+    caminho: operacao.alvo.caminho,
+    revertido_em: new Date().toISOString(),
+  };
+  const registro = artefatoDeResultado(opts.projectId, "operacao-rollback", auditoria.schema, opts.artefato.scope_id, opts.artefato.version + 1, auditoria);
+  registro.status = "draft";
+  try {
+    return await persistirArtefatoLiterario(opts.persistencia, registro);
+  } catch (erro) {
+    await opts.mutador.gravarAtomico(operacao.alvo.caminho, atual);
+    throw erro;
+  }
+}
+
+// Mantem a dependencia de hash na fronteira V2, sem expor texto em metadados.
+function hashTextSeguro(texto: string): string {
+  return hashText(texto);
+}
+
 export async function executarPairwisePersistivel(opts: { persistencia: PersistenciaV2; projectId: string; scopeId: string; version: number; entrada: EntradaPairwise }): Promise<{ id: string; resultado: ResultadoPairwise }> {
   const resultado = await executarPairwise(opts.entrada);
   const id = await persistirArtefatoLiterario(opts.persistencia, artefatoDeResultado(opts.projectId, "pairwise", resultado.schema, opts.scopeId, opts.version, resultado));
@@ -262,6 +377,14 @@ export async function executarPairwisePersistivel(opts: { persistencia: Persiste
 export async function executarFactCheckExternoOptIn(opts: { habilitado: boolean; persistencia: PersistenciaV2; projectId: string; scopeId: string; version: number; texto: string; opcoes?: OpcoesFactCheckExterno }): Promise<{ id: string; relatorio: RelatorioFactCheckExterno } | null> {
   if (!opts.habilitado) return null;
   const relatorio = await executarFactCheckExterno(opts.texto, opts.opcoes ?? {});
-  const id = await persistirArtefatoLiterario(opts.persistencia, artefatoDeResultado(opts.projectId, "factcheck-externo", relatorio.schema, opts.scopeId, opts.version, relatorio));
+  // O relatorio entregue ao caller preserva o texto; o artefato duravel guarda
+  // hashes, claims localizados e fontes, nunca uma segunda copia do manuscrito.
+  const persistivel = {
+    ...relatorio,
+    texto_original: undefined,
+    texto_resultante: undefined,
+    texto_hash: hashTextSeguro(opts.texto),
+  };
+  const id = await persistirArtefatoLiterario(opts.persistencia, artefatoDeResultado(opts.projectId, "factcheck-externo", relatorio.schema, opts.scopeId, opts.version, persistivel));
   return { id, relatorio };
 }

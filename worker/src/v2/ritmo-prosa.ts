@@ -83,13 +83,17 @@ export function extrairFrasesRitmo(texto: string): FraseRitmo[] {
     const limpo = bruto.trim();
     if (!limpo || /^#{1,6}\s/.test(limpo)) continue;
     numero++;
-    const dialogo = /^[>\s]*(?:—|–|-|["“‘'])/.test(limpo);
+    const paragrafoDialogo = /^[>\s]*(?:—|–|-|["“‘'])/.test(limpo);
     const protegido = protegerAbreviaturas(limpo.replace(/\n+/g, " "));
     const partes = protegido.split(/(?<=[.!?…])(?:["”’')\]]*)\s+(?=(?:[—–-]\s*)?[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ0-9"“‘])/u);
-    for (const parte of partes) {
+    let dialogoContinua = paragrafoDialogo;
+    for (const [indiceParte, parte] of partes.entries()) {
       const frase = parte.replaceAll(MARCADOR_PONTO, ".").trim();
       const palavras = contarPalavras(frase);
+      const marcadorProprio = /^[>\s]*(?:—|–|-|["“‘'])/.test(frase);
+      const dialogo = marcadorProprio || (indiceParte > 0 && dialogoContinua);
       if (palavras) saida.push({ texto: frase, palavras, paragrafo: numero, dialogo });
+      if (dialogo && /(?:—|–)\s*(?:disse|perguntou|respondeu|murmurou|gritou|sussurrou|pensou)\b/iu.test(frase)) dialogoContinua = false;
     }
   }
   return saida;

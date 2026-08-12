@@ -8,12 +8,14 @@ import { hashJsonCanonico } from "./hash.js";
 import {
   carregarInstrucoesPersonaAprovada,
   carregarInsumoDiferenciacaoObrigatorio,
+  aplicarOperacaoAprovada,
   executarFactCheckExternoOptIn,
   executarOperacaoPersistivel,
   executarPairwisePersistivel,
   persistirArtefatoLiterario,
   persistirGrafoTemporal,
   persistirInconsistencias,
+  rollbackOperacaoAprovada,
   secaoAuditoriaLongitudinal,
 } from "./incrementos-integracao.js";
 import { aprovarMapaDiferenciacao, type MapaDiferenciacao } from "./mapa-diferenciacao.js";
@@ -69,6 +71,22 @@ describe("integracao dos incrementos literarios", () => {
     await persistirArtefatoLiterario(p, linha);
     await expect(carregarInsumoDiferenciacaoObrigatorio(p, "p1")).resolves.toMatchObject({ mapa_hash: linha.content_hash });
     expect((await p.lerArtefatoLiterarioMaisRecente("p1", "mapa-diferenciacao"))?.content).toEqual(mapa);
+  });
+
+  it("aceita opt-out real e justificado sem invalidar o hash da proposta", async () => {
+    const p = persistencia();
+    const mapa = {
+      schema: "mapa-diferenciacao/v1", data: "2026-08-11", publico: "adultos", promessa: "tensao",
+      comparaveis: [], fontes: [], semelhancas: [], diferencas_verificaveis: [], territorio_saturado: ["amnesia"],
+      elementos_proibidos: ["copiar"], promessa_autoral: "consequencias",
+    } as MapaDiferenciacao;
+    const linha = artefato("mapa-diferenciacao", mapa, "opted_out");
+    linha.approved_at = null;
+    linha.provenance = { decisao: { justificativa: "O autor optou conscientemente por nao usar comparaveis nesta obra." } } as never;
+    await persistirArtefatoLiterario(p, linha);
+    await expect(carregarInsumoDiferenciacaoObrigatorio(p, "p1")).resolves.toMatchObject({
+      mapa_hash: linha.content_hash, opt_out_justificado: expect.stringContaining("conscientemente"),
+    });
   });
 
   it("converte persona aprovada em instrucoes, sem amostras de prosa", async () => {
@@ -131,7 +149,30 @@ describe("integracao dos incrementos literarios", () => {
     expect(r.blockers.map((b) => b.id)).toEqual(["i2"]);
     expect(repeticao.ids).toEqual(r.ids);
     expect((await p.lerInconsistencias("p1")).map((i) => i.severity)).toEqual(["maior", "blocker"]);
+    expect((await p.lerInconsistencias("p1")).map((i) => i.taxonomy_id)).toEqual(["INC-01", "INC-01"]);
     expect((await secaoAuditoriaLongitudinal(p, "p1"))?.texto).toContain("INCONSISTENCIA cronologia_causalidade/tempo_absoluto");
+  });
+
+  it("atualiza o mesmo no logico e deixa somente a nova versao vigente", async () => {
+    const p = persistencia();
+    const grafo = criarGrafoTemporal();
+    registrarEstadoTemporal(grafo, {
+      id: "lia-local", entidade: "Lia", atributo: "localizacao", valor: "Recife", validoDesde: 1, eventoInicial: "chega",
+      evidencia: { capitulo: 1, trecho: "Lia chegou ao Recife.", offsetInicio: 0, offsetFim: 21 },
+      confianca: "alta", origem: { tipo: "prosa", capitulo: 1 },
+    });
+    const [idInicial] = await persistirGrafoTemporal(p, "p1", grafo);
+    registrarEstadoTemporal(grafo, {
+      id: "lia-local-2", entidade: "Lia", atributo: "localizacao", valor: "Olinda", validoDesde: 2, eventoInicial: "viaja",
+      evidencia: { capitulo: 2, trecho: "Lia chegou a Olinda.", offsetInicio: 0, offsetFim: 20 },
+      confianca: "alta", origem: { tipo: "prosa", capitulo: 2 },
+    }, { evolucaoLegitima: true });
+    const ids = await persistirGrafoTemporal(p, "p1", grafo);
+    const fatos = await p.lerFatosTemporais("p1");
+    expect(ids[0]).toBe(idInicial);
+    expect(fatos).toHaveLength(2);
+    expect(fatos.filter((f) => f.state_status === "atual")).toHaveLength(1);
+    expect(fatos.find((f) => f.logical_id === "lia-local")).toMatchObject({ state_status: "historico", valid_until_chapter: 1 });
   });
 
   it("torna operacao e pairwise auditaveis e persistiveis", async () => {
@@ -155,6 +196,22 @@ describe("integracao dos incrementos literarios", () => {
     expect(pair.resultado.execucoes.map((e) => e.ordem)).toEqual(["A/B", "B/A"]);
     expect(await p.lerArtefatoLiterarioMaisRecente("p1", "operacao-cirurgica", ["pending_approval"])).not.toBeNull();
     expect(await p.lerArtefatoLiterarioMaisRecente("p1", "pairwise", ["pending_approval"])).not.toBeNull();
+
+    const proposta = await p.lerArtefatoLiterarioMaisRecente("p1", "operacao-cirurgica", ["pending_approval"]);
+    expect(proposta).not.toBeNull();
+    const aprovada = { ...proposta!, status: "approved" as const, approved_by: "autor-1", approved_at: "2026-08-11T12:00:00Z" };
+    let documento = conteudo;
+    const mutador = {
+      ler: async () => documento,
+      gravarAtomico: async (_caminho: string, novo: string) => { documento = novo; },
+    };
+    await aplicarOperacaoAprovada({ persistencia: p, projectId: "p1", artefato: aprovada, mutador });
+    expect(documento).toBe(op.operacao.resultado);
+    await rollbackOperacaoAprovada({ persistencia: p, projectId: "p1", artefato: aprovada, mutador });
+    expect(documento).toBe(conteudo);
+    documento += " edicao concorrente";
+    await expect(aplicarOperacaoAprovada({ persistencia: p, projectId: "p1", artefato: aprovada, mutador }))
+      .rejects.toMatchObject({ codigo: "OPERACAO_CONCORRENTE" });
   });
 
   it("mantem fact-check externo opt-in separado e falha claro sem provedor", async () => {

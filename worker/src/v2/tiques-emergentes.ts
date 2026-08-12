@@ -2,7 +2,8 @@
 // sanfona, n-grama literal etc.). Todos são candidatos citáveis e calibráveis.
 
 export type TipoTiqueEmergente = "tripleto_sintatico" | "conectivo_formal" | "paralelismo" | "palavra_etiqueta" | "concentracao_janela";
-export interface TiqueEmergente { tipo: TipoTiqueEmergente; chave: string; n: number; limiar: number; acima: boolean; ocorrencias: string[] }
+export type IdTiqueEmergente = "TQ-01" | "TQ-02" | "TQ-03" | "TQ-04" | "TQ-05";
+export interface TiqueEmergente { id: IdTiqueEmergente; tipo: TipoTiqueEmergente; chave: string; n: number; denominador: number; taxa: number; limiar: number; acima: boolean; ocorrencias: string[] }
 export interface LimiaresTiquesEmergentes { tripletoSintatico: number; conectivoFormal: number; paralelismo: number; palavraEtiqueta: number; concentracaoJanela: number }
 export const LIMIARES_TIQUES_EMERGENTES: LimiaresTiquesEmergentes = { tripletoSintatico: 1, conectivoFormal: 2, paralelismo: 3, palavraEtiqueta: 3, concentracaoJanela: 4 };
 
@@ -36,8 +37,11 @@ function assinatura(frase: string): string {
   const final = frase.endsWith("?") ? "?" : frase.endsWith("!") ? "!" : ".";
   return `${forma}-${tamanho}-v${virgulas}-${final}`;
 }
-function hit(tipo: TipoTiqueEmergente, chave: string, n: number, limiar: number, ocorrencias: string[]): TiqueEmergente {
-  return { tipo, chave, n, limiar, acima: n > limiar, ocorrencias };
+const ID_TIQUE: Record<TipoTiqueEmergente, IdTiqueEmergente> = {
+  tripleto_sintatico: "TQ-01", conectivo_formal: "TQ-02", paralelismo: "TQ-03", palavra_etiqueta: "TQ-04", concentracao_janela: "TQ-05",
+};
+function hit(tipo: TipoTiqueEmergente, chave: string, n: number, denominador: number, limiar: number, ocorrencias: string[]): TiqueEmergente {
+  return { id: ID_TIQUE[tipo], tipo, chave, n, denominador, taxa: denominador ? n / denominador : 0, limiar, acima: n > limiar, ocorrencias };
 }
 
 export function detectarTiquesEmergentes(texto: string, limiares: Partial<LimiaresTiquesEmergentes> = {}): TiqueEmergente[] {
@@ -55,12 +59,12 @@ export function detectarTiquesEmergentes(texto: string, limiares: Partial<Limiar
     const enumeracao = i > 0 && /:\s*$/.test(fs[i - 1]);
     if (!enumeracao && new Set(sigs).size === 1 && new Set(inicios).size === 3) tripletos.push(b.join(" ").slice(0, 300));
   }
-  if (tripletos.length) saida.push(hit("tripleto_sintatico", "mesma forma em três frases", tripletos.length, l.tripletoSintatico, tripletos));
+  if (tripletos.length) saida.push(hit("tripleto_sintatico", "mesma forma em três frases", tripletos.length, Math.max(0, fs.length - 2), l.tripletoSintatico, tripletos));
 
   const pars = texto.replace(/\r\n/g, "\n").split(/\n{2,}/).map((p) => p.trim()).filter((p) => p && !/^#{1,6}\s/.test(p));
   const reConectivo = /^(ademais|outrossim|todavia|contudo|entretanto|portanto|consequentemente|não obstante|desse modo|dessa forma)\b[,:]?/iu;
   const conectivos = pars.flatMap((p) => { const m = p.match(reConectivo); return m ? [p.replace(/\s+/g, " ").slice(0, 180)] : []; });
-  if (conectivos.length) saida.push(hit("conectivo_formal", "conectivo formal abrindo parágrafo", conectivos.length, l.conectivoFormal, conectivos));
+  if (conectivos.length) saida.push(hit("conectivo_formal", "conectivo formal abrindo parágrafo", conectivos.length, pars.length, l.conectivoFormal, conectivos));
 
   const porAssinatura = new Map<string, string[]>();
   for (const f of fs) {
@@ -70,7 +74,7 @@ export function detectarTiquesEmergentes(texto: string, limiares: Partial<Limiar
   }
   for (const [a, os] of porAssinatura) {
     const aberturas = new Set(os.map((f) => palavras(f)[0]));
-    if (os.length >= 2 && aberturas.size >= Math.min(3, os.length)) saida.push(hit("paralelismo", a, os.length, l.paralelismo, os));
+    if (os.length >= 3 && aberturas.size >= 3 && os.every((f) => palavras(f).length >= 4)) saida.push(hit("paralelismo", a, os.length, fs.length, l.paralelismo, os));
   }
 
   // Palavra-etiqueta: predicativo curto repetido (“era inevitável”, “parecia errado”).
@@ -79,7 +83,7 @@ export function detectarTiquesEmergentes(texto: string, limiares: Partial<Limiar
   for (const f of fs) for (const m of f.matchAll(reEtiqueta)) {
     const k = m[1].toLocaleLowerCase("pt-BR"); const os = etiquetas.get(k) ?? []; os.push(f.slice(0, 180)); etiquetas.set(k, os);
   }
-  for (const [k, os] of etiquetas) if (os.length >= 2) saida.push(hit("palavra_etiqueta", k, os.length, l.palavraEtiqueta, os));
+  for (const [k, os] of etiquetas) if (os.length >= 2) saida.push(hit("palavra_etiqueta", k, os.length, fs.length, l.palavraEtiqueta, os));
 
   // Concentração local de uma palavra de conteúdo numa janela, não repetição literal de n-grama.
   const tam = 5;
@@ -89,11 +93,11 @@ export function detectarTiquesEmergentes(texto: string, limiares: Partial<Limiar
     for (const p of palavras(bloco.join(" "))) if (!STOP.has(p) && p.length >= 5) freq.set(p, (freq.get(p) ?? 0) + 1);
     for (const [p, n] of freq) if (n >= 2) {
       const atual = concentracoes.get(p) ?? { max: 0, ocorrencias: [] };
+      if (n > atual.max) atual.ocorrencias = [bloco.join(" ").slice(0, 300)];
       atual.max = Math.max(atual.max, n);
-      atual.ocorrencias.push(bloco.join(" ").slice(0, 300));
       concentracoes.set(p, atual);
     }
   }
-  for (const [k, v] of concentracoes) saida.push(hit("concentracao_janela", k, v.max, l.concentracaoJanela, v.ocorrencias));
+  for (const [k, v] of concentracoes) saida.push(hit("concentracao_janela", k, v.max, Math.max(0, fs.length - tam + 1), l.concentracaoJanela, v.ocorrencias));
   return saida;
 }

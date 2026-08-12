@@ -30,6 +30,8 @@ export interface ArtefatoLiterarioRegistro {
 
 export interface FatoTemporalRegistro {
   id?: string;
+  /** Identidade estável do nó no grafo, independente da versão materializada. */
+  logical_id: string;
   project_id: string;
   entity_key: string;
   attribute: string;
@@ -45,11 +47,13 @@ export interface FatoTemporalRegistro {
   contradicts_ids: string[];
   source_hash: string;
   invalidated_at?: string | null;
+  state_status: "atual" | "historico" | "contradicao" | "invalidado";
 }
 
 export interface InconsistenciaRegistro {
   id?: string;
   project_id: string;
+  taxonomy_id: `INC-${string}`;
   family: string;
   subtype: string;
   severity: string;
@@ -222,6 +226,17 @@ export class SupabasePersistencia implements PersistenciaV2 {
       const { sb, OWNER } = await this.cliente();
       const { data, error } = await sb.from("engine_literary_artifacts")
         .insert({ ...artefato, owner: OWNER }).select("id").single();
+      if (error?.code === "23505") {
+        const existente = await sb.from("engine_literary_artifacts").select("id,content_hash")
+          .eq("owner", OWNER).eq("artifact_kind", artefato.artifact_kind)
+          .eq("scope_type", artefato.scope_type).eq("scope_id", artefato.scope_id)
+          .eq("version", artefato.version).maybeSingle();
+        this.conferir(existente.error, "engine_literary_artifacts.select_idempotente");
+        if (existente.data && (existente.data as { content_hash: string }).content_hash === artefato.content_hash) {
+          return (existente.data as { id: string }).id;
+        }
+        throw new ErroConcorrencia(`versão ${artefato.version} de ${artefato.artifact_kind} já existe com outro hash`);
+      }
       this.conferir(error, "engine_literary_artifacts.insert");
       return (data as { id: string }).id;
     });
@@ -241,11 +256,13 @@ export class SupabasePersistencia implements PersistenciaV2 {
   async inserirFatoTemporal(fato: FatoTemporalRegistro): Promise<string> {
     return this.comRede(async () => {
       const { sb, OWNER } = await this.cliente();
-      const { data, error } = await sb.from("engine_temporal_facts").insert({ ...fato, owner: OWNER }).select("id").single();
+      const { data, error } = await sb.from("engine_temporal_facts")
+        .upsert({ ...fato, owner: OWNER }, { onConflict: "owner,project_id,logical_id" })
+        .select("id").single();
       if (error?.code === "23505") {
         const existente = await sb.from("engine_temporal_facts").select("id")
           .eq("owner", OWNER).eq("project_id", fato.project_id)
-          .eq(fato.id ? "id" : "source_hash", fato.id ?? fato.source_hash).maybeSingle();
+          .eq("logical_id", fato.logical_id).maybeSingle();
         this.conferir(existente.error, "engine_temporal_facts.select_idempotente");
         if (existente.data) return (existente.data as { id: string }).id;
       }
@@ -485,6 +502,14 @@ export class DiscoPersistencia implements PersistenciaV2 {
   }
 
   async inserirArtefatoLiterario(artefato: ArtefatoLiterarioRegistro): Promise<string> {
+    const existente = this.lerJsonl("literary-artifacts.jsonl")
+      .filter((l): l is Extract<LinhaJsonl, { op: "insert" }> => l.op === "insert")
+      .map((l) => l.registro as unknown as ArtefatoLiterarioRegistro)
+      .find((a) => a.artifact_kind === artefato.artifact_kind && a.scope_type === artefato.scope_type && a.scope_id === artefato.scope_id && a.version === artefato.version);
+    if (existente) {
+      if (existente.content_hash !== artefato.content_hash) throw new ErroConcorrencia(`versão ${artefato.version} de ${artefato.artifact_kind} já existe com outro hash`);
+      return existente.id!;
+    }
     const id = artefato.id ?? randomUUID();
     this.anexar("literary-artifacts.jsonl", { op: "insert", registro: { ...artefato, id } });
     return id;
@@ -499,20 +524,31 @@ export class DiscoPersistencia implements PersistenciaV2 {
   }
 
   async inserirFatoTemporal(fato: FatoTemporalRegistro): Promise<string> {
-    const existente = this.lerJsonl("temporal-facts.jsonl")
-      .filter((l): l is Extract<LinhaJsonl, { op: "insert" }> => l.op === "insert")
-      .map((l) => l.registro as unknown as FatoTemporalRegistro)
-      .find((f) => f.project_id === fato.project_id && f.source_hash === fato.source_hash);
-    if (existente?.id) return existente.id;
+    const existentes = await this.lerFatosTemporais(fato.project_id, true);
+    const existente = existentes.find((f) => f.logical_id === fato.logical_id);
+    if (existente?.id) {
+      if (existente.source_hash !== fato.source_hash || existente.state_status !== fato.state_status || existente.valid_until_chapter !== fato.valid_until_chapter) {
+        this.anexar("temporal-facts.jsonl", { op: "update", id: existente.id, patch: { ...fato, id: existente.id } as unknown as Record<string, unknown> });
+      }
+      return existente.id;
+    }
     const id = fato.id ?? randomUUID();
     this.anexar("temporal-facts.jsonl", { op: "insert", registro: { ...fato, id } });
     return id;
   }
 
-  async lerFatosTemporais(projectId: string): Promise<FatoTemporalRegistro[]> {
-    return this.lerJsonl("temporal-facts.jsonl").filter((l) => l.op === "insert")
-      .map((l) => l.registro as unknown as FatoTemporalRegistro)
-      .filter((f) => f.project_id === projectId && !f.invalidated_at);
+  async lerFatosTemporais(projectId: string, incluirInvalidados = false): Promise<FatoTemporalRegistro[]> {
+    const porId = new Map<string, FatoTemporalRegistro>();
+    for (const linha of this.lerJsonl("temporal-facts.jsonl")) {
+      if (linha.op === "insert") {
+        const fato = linha.registro as unknown as FatoTemporalRegistro;
+        porId.set(fato.id!, fato);
+      } else {
+        const atual = porId.get(linha.id);
+        if (atual) porId.set(linha.id, { ...atual, ...(linha.patch as Partial<FatoTemporalRegistro>) });
+      }
+    }
+    return [...porId.values()].filter((f) => f.project_id === projectId && (incluirInvalidados || !f.invalidated_at));
   }
 
   async inserirInconsistencia(inconsistencia: InconsistenciaRegistro): Promise<string> {

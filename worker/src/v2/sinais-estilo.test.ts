@@ -28,10 +28,10 @@ describe("integração consultiva dos diagnósticos de estilo", () => {
     expect(resumoSinais([alternancia])).toContain("Fugiu");
   });
 
-  it("tique só fica fora quando a skill declara sua própria cota", () => {
+  it("tique só fica fora com calibração hash-bound, não apenas com cota da skill", () => {
     const texto = "Contudo, ela ficou.\n\nEntretanto, ele partiu.\n\nPortanto, a sala esvaziou.";
-    const sem = medirSinais(texto, contrato()).find((s) => s.sinal.startsWith("tique_emergente.conectivo_formal"))!;
-    expect(sem).toMatchObject({ valor: 3, cota: undefined, fora_da_cota: false });
+    const sem = medirSinais(texto, contrato()).find((s) => s.sinal.includes(".conectivo_formal."))!;
+    expect(sem).toMatchObject({ valor: 3, cota: undefined, fora_da_cota: false, calibracao: { estado: "bloqueado_sem_calibracao", bloqueante: false } });
 
     const com = contrato();
     com.regras.push({
@@ -40,8 +40,8 @@ describe("integração consultiva dos diagnósticos de estilo", () => {
       tipo: "cota",
       cota: { max: 1 },
     });
-    const medido = medirSinais(texto, com).find((s) => s.sinal.startsWith("tique_emergente.conectivo_formal"))!;
-    expect(medido).toMatchObject({ valor: 3, cota: { max: 1 }, fora_da_cota: true });
+    const medido = medirSinais(texto, com).find((s) => s.sinal.includes(".conectivo_formal."))!;
+    expect(medido).toMatchObject({ valor: 3, fora_da_cota: false });
     expect(medido.exemplos).toHaveLength(3);
   });
 

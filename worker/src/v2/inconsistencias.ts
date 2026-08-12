@@ -13,6 +13,18 @@ export const TAXONOMIA_INCONSISTENCIAS = {
 export type FamiliaInconsistencia = keyof typeof TAXONOMIA_INCONSISTENCIAS;
 export type SubtipoInconsistencia = (typeof TAXONOMIA_INCONSISTENCIAS)[FamiliaInconsistencia][number];
 export type SeveridadeInconsistencia = "sinal" | "menor" | "maior" | "blocker";
+
+export const SUBTIPO_POR_ID_INCONSISTENCIA = {
+  "INC-01": "tempo_absoluto", "INC-02": "duracao", "INC-03": "simultaneidade",
+  "INC-04": "efeito_sem_causa", "INC-05": "violacao_causal", "INC-06": "elemento_abandonado",
+  "INC-07": "memoria", "INC-08": "conhecimento", "INC-09": "habilidade_flutuante",
+  "INC-10": "habilidade_esquecida", "INC-11": "regra_central", "INC-12": "norma_social",
+  "INC-13": "geografia", "INC-14": "aparencia", "INC-15": "nomenclatura",
+  "INC-16": "quantidade", "INC-17": "perspectiva", "INC-18": "tom", "INC-19": "mudanca_de_estilo",
+} as const satisfies Record<`INC-${string}`, SubtipoInconsistencia>;
+export const ID_POR_SUBTIPO_INCONSISTENCIA = Object.fromEntries(
+  Object.entries(SUBTIPO_POR_ID_INCONSISTENCIA).map(([id, subtipo]) => [subtipo, id])
+) as Record<SubtipoInconsistencia, `INC-${string}`>;
 export type DisposicaoInconsistencia =
   | "contradicao_confirmada"
   | "evolucao_legitima"
@@ -30,6 +42,7 @@ export interface EvidenciaInconsistencia {
 
 export interface OcorrenciaInconsistencia {
   id: string;
+  taxonomiaId?: `INC-${string}`;
   familia: FamiliaInconsistencia;
   subtipo: SubtipoInconsistencia;
   severidade: SeveridadeInconsistencia;
@@ -71,10 +84,23 @@ export function evidenciaLocalizavel(e: EvidenciaInconsistencia | null | undefin
     Number.isInteger(e.offsetInicio) && Number.isInteger(e.offsetFim) && e.offsetInicio >= 0 && e.offsetFim > e.offsetInicio;
 }
 
+function identidadeEvidencia(e: EvidenciaInconsistencia): string {
+  return [e.artefato?.trim() ?? "", e.capitulo, e.offsetInicio, e.offsetFim, e.trecho.normalize("NFC").trim()].join("|");
+}
+
+/** As duas pontas precisam ser localizáveis e não podem ser a mesma ocorrência reutilizada. */
+export function evidenciasIndependentes(
+  anterior: EvidenciaInconsistencia | null | undefined,
+  posterior: EvidenciaInconsistencia | null | undefined
+): boolean {
+  return evidenciaLocalizavel(anterior) && evidenciaLocalizavel(posterior) &&
+    identidadeEvidencia(anterior) !== identidadeEvidencia(posterior);
+}
+
 /** Blocker exige contradição confirmada e as DUAS pontas localizáveis. */
 export function blockerComprovado(o: OcorrenciaInconsistencia): boolean {
   return o.severidade === "blocker" && o.disposicao === "contradicao_confirmada" &&
-    evidenciaLocalizavel(o.evidenciaAnterior) && evidenciaLocalizavel(o.evidenciaPosterior);
+    evidenciasIndependentes(o.evidenciaAnterior, o.evidenciaPosterior);
 }
 
 /**
@@ -90,6 +116,7 @@ export function normalizarOcorrencia(o: OcorrenciaInconsistencia): OcorrenciaInc
   const evidenciaPosterior = o.evidenciaPosterior;
   const normalizada: OcorrenciaInconsistencia = {
     ...o,
+    taxonomiaId: ID_POR_SUBTIPO_INCONSISTENCIA[o.subtipo],
     capitulos: [o.evidenciaAnterior?.capitulo ?? o.capitulos[0], o.evidenciaPosterior?.capitulo ?? o.capitulos[1]],
     offsets: [
       anteriorOk && evidenciaAnterior ? [evidenciaAnterior.offsetInicio, evidenciaAnterior.offsetFim] : o.offsets[0],
@@ -99,7 +126,7 @@ export function normalizarOcorrencia(o: OcorrenciaInconsistencia): OcorrenciaInc
   if (normalizada.disposicao === "evolucao_legitima") {
     return { ...normalizada, severidade: "sinal" };
   }
-  if (normalizada.severidade === "blocker" && (!anteriorOk || !posteriorOk)) {
+  if (normalizada.severidade === "blocker" && (!anteriorOk || !posteriorOk || !evidenciasIndependentes(evidenciaAnterior, evidenciaPosterior))) {
     return { ...normalizada, severidade: "maior", disposicao: "evidencia_insuficiente" };
   }
   return normalizada;

@@ -195,6 +195,14 @@ export function registrarEstadoTemporal(
   if (novo.evidencia.capitulo !== novo.validoDesde || novo.origem.capitulo !== novo.validoDesde) {
     throw new Error("capítulo da evidência/origem deve coincidir com validoDesde");
   }
+  const posteriores = grafo.estados.filter((e) =>
+    e.estado !== "contradicao" && e.estado !== "invalidado" &&
+    chave(e.entidade) === chave(novo.entidade) && e.atributo === novo.atributo &&
+    e.validoDesde >= novo.validoDesde
+  );
+  if (posteriores.length) {
+    throw new Error("estado temporal deve ser registrado em ordem estritamente crescente por entidade/atributo");
+  }
   const anterior = consultarEstadoNoCapitulo(grafo, novo.entidade, novo.atributo, novo.validoDesde);
   const id = novo.id ?? idDeterministico(novo, grafo.estados.length + 1);
   if (grafo.estados.some((e) => e.id === id)) throw new Error(`id temporal duplicado: ${id}`);

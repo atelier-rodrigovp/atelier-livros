@@ -92,16 +92,7 @@ export interface RelatorioFactCheckExterno {
   texto_original: string;
   texto_resultante: string;
   reescrita_automatica: false;
-  etapas: readonly [
-    "extrair_alegacoes",
-    "classificar",
-    "priorizar",
-    "pesquisar",
-    "registrar_fontes",
-    "comparar_claim_evidencia",
-    "emitir_relatorio",
-    "solicitar_decisao"
-  ];
+  etapas: readonly string[];
   itens: ItemRelatorioFactCheck[];
   decisoes_solicitadas: Array<{
     alegacao_id: string;
@@ -123,14 +114,16 @@ export class ErroFactCheckExterno extends Error {
 }
 
 const ETAPAS = [
-  "extrair_alegacoes",
-  "classificar",
-  "priorizar",
-  "pesquisar",
-  "registrar_fontes",
-  "comparar_claim_evidencia",
-  "emitir_relatorio",
-  "solicitar_decisao",
+  "FC-01_extrair_alegacoes",
+  "FC-02_classificar",
+  "FC-03_priorizar",
+  "FC-04_pesquisar",
+  "FC-05_registrar_fontes",
+  "FC-06_validar_fontes",
+  "FC-07_comparar_claim_evidencia",
+  "FC-08_preservar_original",
+  "FC-09_emitir_relatorio",
+  "FC-10_solicitar_decisao",
 ] as const;
 
 function falhar(codigo: string, mensagem: string): never {

@@ -45,6 +45,15 @@ describe("grafo temporal narrativo", () => {
     expect(consultarEstadoNoCapitulo(grafo, "LIA", "localizacao", 4)?.valor).toBe("Lisboa");
   });
 
+  it("recusa evolucao no mesmo capitulo ou insercao retroativa", () => {
+    const grafo = criarGrafoTemporal();
+    registrarEstadoTemporal(grafo, estado(2, "Recife"));
+    expect(() => registrarEstadoTemporal(grafo, estado(2, "Lisboa"), { evolucaoLegitima: true })).toThrow(/ordem estritamente crescente/);
+    expect(() => registrarEstadoTemporal(grafo, estado(1, "Olinda"))).toThrow(/ordem estritamente crescente/);
+    expect(grafo.estados).toHaveLength(1);
+    expect(grafo.estados[0].validoAte).toBeNull();
+  });
+
   it("contradição não sobrescreve o estado atual", () => {
     const grafo = criarGrafoTemporal();
     const vigente = registrarEstadoTemporal(grafo, estado(1, "Recife")).estado;
